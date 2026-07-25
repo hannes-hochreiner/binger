@@ -3,6 +3,7 @@ mod ffprobe;
 mod filename;
 mod models;
 mod next_up;
+mod scan;
 
 use axum::{routing::get, Router};
 
