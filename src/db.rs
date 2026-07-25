@@ -1,5 +1,5 @@
 use crate::filename::ParsedEpisode;
-use crate::models::{Episode, Show};
+use crate::models::{Episode, Progress, Show};
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -19,6 +19,12 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             duration_seconds REAL,
             excluded INTEGER NOT NULL DEFAULT 0,
             UNIQUE(show_id, season, episode)
+        );
+        CREATE TABLE IF NOT EXISTS progress (
+            episode_id INTEGER PRIMARY KEY REFERENCES episodes(id),
+            position_seconds REAL NOT NULL DEFAULT 0,
+            watched INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
         );",
     )
 }
@@ -135,6 +141,10 @@ pub fn delete_episodes_not_in(
     let mut removed = 0;
     for episode in existing {
         if !keep_file_paths.contains(&episode.file_path) {
+            conn.execute(
+                "DELETE FROM progress WHERE episode_id = ?1",
+                params![episode.id],
+            )?;
             conn.execute("DELETE FROM episodes WHERE id = ?1", params![episode.id])?;
             removed += 1;
         }
@@ -146,6 +156,39 @@ pub fn set_excluded(conn: &Connection, episode_id: i64, excluded: bool) -> rusql
     conn.execute(
         "UPDATE episodes SET excluded = ?1 WHERE id = ?2",
         params![excluded as i64, episode_id],
+    )?;
+    Ok(())
+}
+
+pub fn get_progress(conn: &Connection, episode_id: i64) -> rusqlite::Result<Option<Progress>> {
+    conn.query_row(
+        "SELECT episode_id, position_seconds, watched FROM progress WHERE episode_id = ?1",
+        params![episode_id],
+        |row| {
+            Ok(Progress {
+                episode_id: row.get(0)?,
+                position_seconds: row.get(1)?,
+                watched: row.get::<_, i64>(2)? != 0,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn upsert_progress(
+    conn: &Connection,
+    episode_id: i64,
+    position_seconds: f64,
+    watched: bool,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO progress (episode_id, position_seconds, watched, updated_at)
+         VALUES (?1, ?2, ?3, datetime('now'))
+         ON CONFLICT(episode_id) DO UPDATE SET
+            position_seconds = excluded.position_seconds,
+            watched = excluded.watched,
+            updated_at = excluded.updated_at",
+        params![episode_id, position_seconds, watched as i64],
     )?;
     Ok(())
 }
@@ -309,5 +352,89 @@ mod tests {
 
         set_excluded(&conn, ep, false).unwrap();
         assert!(!list_episodes(&conn, show_id).unwrap()[0].excluded);
+    }
+
+    #[test]
+    fn get_progress_returns_none_when_unset() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep = upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 1,
+                title: "Pilot".to_string(),
+            },
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+        assert!(get_progress(&conn, ep).unwrap().is_none());
+    }
+
+    #[test]
+    fn progress_upsert_overwrites_previous_value() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep = upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 1,
+                title: "Pilot".to_string(),
+            },
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            Some(2700.0),
+        )
+        .unwrap();
+
+        upsert_progress(&conn, ep, 100.0, false).unwrap();
+        upsert_progress(&conn, ep, 2690.0, true).unwrap();
+
+        let progress = get_progress(&conn, ep).unwrap().unwrap();
+        assert_eq!(progress.position_seconds, 2690.0);
+        assert!(progress.watched);
+    }
+
+    #[test]
+    fn delete_episodes_not_in_removes_progress_too() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep1 = upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 1,
+                title: "Pilot".to_string(),
+            },
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+        upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 2,
+                title: "Cat's in the Bag".to_string(),
+            },
+            "/tv/Breaking Bad/S01E02 - Cat's in the Bag.m4v",
+            None,
+        )
+        .unwrap();
+        upsert_progress(&conn, ep1, 120.0, false).unwrap();
+
+        delete_episodes_not_in(
+            &conn,
+            show_id,
+            &["/tv/Breaking Bad/S01E02 - Cat's in the Bag.m4v".to_string()],
+        )
+        .unwrap();
+
+        assert!(get_progress(&conn, ep1).unwrap().is_none());
     }
 }
