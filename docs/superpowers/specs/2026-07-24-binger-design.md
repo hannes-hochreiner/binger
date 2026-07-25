@@ -122,10 +122,24 @@ detail, player); no routing library needed given the small surface area.
 New NixOS module following the existing pattern: `hochreiner.services.binger`
 with `enable`, a `tv_root` path, and a port. An `nginx.virtualHosts` entry is
 added on `charon` for a new subdomain, mirroring the existing
-`cinito.home.hochreiner.net` → Jellyfin block. The SQLite file lives in the
-service's state directory. Built via the `builder.nu`/flake pattern already
-used for `sumptureg-ce`/`backup-btrfs` (cargo dependencies vendored via a
-`hashes.toml`/`hashes.json` fixed-output derivation).
+`cinito.home.hochreiner.net` → Jellyfin block. Built via the `builder.nu`/
+flake pattern already used for `sumptureg-ce`/`backup-btrfs` (cargo
+dependencies vendored via a `hashes.toml`/`hashes.json` fixed-output
+derivation).
+
+The SQLite file's path must be pinned outside the Nix store so it survives
+package upgrades and rebuilds. The systemd unit sets `StateDirectory =
+"binger"`, which makes systemd create and own `/var/lib/binger` (untouched
+by `nixos-rebuild`/`nix build`, unlike anything under `/nix/store`); the
+service is configured with a fixed DB path of `/var/lib/binger/binger.db`,
+never a path relative to the store output or the working directory. This is
+the same reasoning that would apply to any state this or future services
+need to keep — the Nix store is for immutable build outputs, `/var/lib/<name>`
+is for state that must outlive them.
+
+Backing this file up (e.g. folding it into charon's existing backup
+routines) is worth doing but is a follow-up, not part of v1 — noted here so
+it isn't forgotten.
 
 ## Testing
 
