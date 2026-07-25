@@ -2,6 +2,7 @@ mod db;
 mod ffprobe;
 mod filename;
 mod models;
+mod next_up;
 
 use axum::{routing::get, Router};
 
