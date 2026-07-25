@@ -7,7 +7,14 @@ pub fn parse_ffprobe_duration(output: &str) -> Option<f64> {
 
 pub fn probe_duration(path: &Path) -> Option<f64> {
     let output = Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ])
         .arg(path)
         .output()
         .ok()?;
@@ -43,6 +50,9 @@ mod tests {
 
     #[test]
     fn probe_duration_returns_none_for_nonexistent_file() {
-        assert_eq!(probe_duration(Path::new("/nonexistent/path/does/not/exist.m4v")), None);
+        assert_eq!(
+            probe_duration(Path::new("/nonexistent/path/does/not/exist.m4v")),
+            None
+        );
     }
 }
