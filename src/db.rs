@@ -1,4 +1,5 @@
-use crate::models::Show;
+use crate::filename::ParsedEpisode;
+use crate::models::{Episode, Show};
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -7,6 +8,17 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
             dir_path TEXT NOT NULL UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS episodes (
+            id INTEGER PRIMARY KEY,
+            show_id INTEGER NOT NULL REFERENCES shows(id),
+            season INTEGER NOT NULL,
+            episode INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            file_path TEXT NOT NULL UNIQUE,
+            duration_seconds REAL,
+            excluded INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(show_id, season, episode)
         );",
     )
 }
@@ -51,6 +63,93 @@ pub fn get_show(conn: &Connection, id: i64) -> rusqlite::Result<Option<Show>> {
     .optional()
 }
 
+pub fn upsert_episode(
+    conn: &Connection,
+    show_id: i64,
+    parsed: &ParsedEpisode,
+    file_path: &str,
+    duration_seconds: Option<f64>,
+) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO episodes (show_id, season, episode, title, file_path, duration_seconds)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(show_id, season, episode) DO UPDATE SET
+            title = excluded.title,
+            file_path = excluded.file_path,
+            duration_seconds = excluded.duration_seconds",
+        params![
+            show_id,
+            parsed.season,
+            parsed.episode,
+            parsed.title,
+            file_path,
+            duration_seconds
+        ],
+    )?;
+    conn.query_row(
+        "SELECT id FROM episodes WHERE show_id = ?1 AND season = ?2 AND episode = ?3",
+        params![show_id, parsed.season, parsed.episode],
+        |row| row.get(0),
+    )
+}
+
+fn row_to_episode(row: &rusqlite::Row) -> rusqlite::Result<Episode> {
+    Ok(Episode {
+        id: row.get(0)?,
+        show_id: row.get(1)?,
+        season: row.get(2)?,
+        episode: row.get(3)?,
+        title: row.get(4)?,
+        file_path: row.get(5)?,
+        duration_seconds: row.get(6)?,
+        excluded: row.get::<_, i64>(7)? != 0,
+    })
+}
+
+const EPISODE_COLUMNS: &str =
+    "id, show_id, season, episode, title, file_path, duration_seconds, excluded";
+
+pub fn list_episodes(conn: &Connection, show_id: i64) -> rusqlite::Result<Vec<Episode>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {EPISODE_COLUMNS} FROM episodes WHERE show_id = ?1 ORDER BY season, episode"
+    ))?;
+    let rows = stmt.query_map(params![show_id], row_to_episode)?;
+    rows.collect()
+}
+
+pub fn get_episode(conn: &Connection, id: i64) -> rusqlite::Result<Option<Episode>> {
+    conn.query_row(
+        &format!("SELECT {EPISODE_COLUMNS} FROM episodes WHERE id = ?1"),
+        params![id],
+        row_to_episode,
+    )
+    .optional()
+}
+
+pub fn delete_episodes_not_in(
+    conn: &Connection,
+    show_id: i64,
+    keep_file_paths: &[String],
+) -> rusqlite::Result<usize> {
+    let existing = list_episodes(conn, show_id)?;
+    let mut removed = 0;
+    for episode in existing {
+        if !keep_file_paths.contains(&episode.file_path) {
+            conn.execute("DELETE FROM episodes WHERE id = ?1", params![episode.id])?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+pub fn set_excluded(conn: &Connection, episode_id: i64, excluded: bool) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE episodes SET excluded = ?1 WHERE id = ?2",
+        params![excluded as i64, episode_id],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +190,124 @@ mod tests {
         let show = get_show(&conn, id).unwrap().unwrap();
         assert_eq!(show.name, "Breaking Bad");
         assert_eq!(show.dir_path, "/tv/Breaking Bad");
+    }
+
+    #[test]
+    fn upsert_episode_is_idempotent_and_updates_fields() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let parsed = ParsedEpisode {
+            season: 1,
+            episode: 1,
+            title: "Pilot".to_string(),
+        };
+        let ep_id1 = upsert_episode(
+            &conn,
+            show_id,
+            &parsed,
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+        let ep_id2 = upsert_episode(
+            &conn,
+            show_id,
+            &parsed,
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            Some(2700.0),
+        )
+        .unwrap();
+        assert_eq!(ep_id1, ep_id2);
+        let episodes = list_episodes(&conn, show_id).unwrap();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].duration_seconds, Some(2700.0));
+    }
+
+    #[test]
+    fn get_episode_returns_matching_episode() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep_id = upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 1,
+                title: "Pilot".to_string(),
+            },
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            Some(2700.0),
+        )
+        .unwrap();
+        let episode = get_episode(&conn, ep_id).unwrap().unwrap();
+        assert_eq!(episode.title, "Pilot");
+        assert_eq!(episode.duration_seconds, Some(2700.0));
+        assert!(get_episode(&conn, 999).unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_episodes_not_in_removes_missing_files() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 1,
+                title: "Pilot".to_string(),
+            },
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+        upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 2,
+                title: "Cat's in the Bag".to_string(),
+            },
+            "/tv/Breaking Bad/S01E02 - Cat's in the Bag.m4v",
+            None,
+        )
+        .unwrap();
+
+        let removed = delete_episodes_not_in(
+            &conn,
+            show_id,
+            &["/tv/Breaking Bad/S01E02 - Cat's in the Bag.m4v".to_string()],
+        )
+        .unwrap();
+
+        assert_eq!(removed, 1);
+        let episodes = list_episodes(&conn, show_id).unwrap();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].episode, 2);
+    }
+
+    #[test]
+    fn set_excluded_toggles_flag() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep = upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 1,
+                title: "Pilot".to_string(),
+            },
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+
+        set_excluded(&conn, ep, true).unwrap();
+        assert!(list_episodes(&conn, show_id).unwrap()[0].excluded);
+
+        set_excluded(&conn, ep, false).unwrap();
+        assert!(!list_episodes(&conn, show_id).unwrap()[0].excluded);
     }
 }
