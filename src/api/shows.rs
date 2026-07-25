@@ -1,0 +1,212 @@
+use crate::api::AppState;
+use crate::db;
+use crate::models::{Episode, Progress};
+use crate::next_up::resolve_next_up;
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use serde::Serialize;
+use std::collections::HashMap;
+
+#[derive(Serialize)]
+pub struct NextUpJson {
+    pub episode_id: i64,
+    pub season: i64,
+    pub episode: i64,
+    pub position_seconds: f64,
+}
+
+#[derive(Serialize)]
+pub struct ShowSummary {
+    pub id: i64,
+    pub name: String,
+    pub next_up: Option<NextUpJson>,
+}
+
+#[derive(Serialize)]
+pub struct EpisodeJson {
+    pub id: i64,
+    pub season: i64,
+    pub episode: i64,
+    pub title: String,
+    pub duration_seconds: Option<f64>,
+    pub excluded: bool,
+    pub watched: bool,
+    pub position_seconds: f64,
+}
+
+#[derive(Serialize)]
+pub struct ShowDetail {
+    pub id: i64,
+    pub name: String,
+    pub episodes: Vec<EpisodeJson>,
+}
+
+fn progress_map(conn: &rusqlite::Connection, episodes: &[Episode]) -> HashMap<i64, Progress> {
+    episodes
+        .iter()
+        .filter_map(|e| {
+            db::get_progress(conn, e.id)
+                .ok()
+                .flatten()
+                .map(|p| (e.id, p))
+        })
+        .collect()
+}
+
+pub async fn list_shows(State(state): State<AppState>) -> Json<Vec<ShowSummary>> {
+    let conn = state.db.lock().unwrap();
+    let shows = db::list_shows(&conn).unwrap();
+    let summaries = shows
+        .into_iter()
+        .map(|show| {
+            let episodes = db::list_episodes(&conn, show.id).unwrap();
+            let progress = progress_map(&conn, &episodes);
+            let next_up = resolve_next_up(&episodes, &progress).map(|n| NextUpJson {
+                episode_id: n.episode_id,
+                season: n.season,
+                episode: n.episode,
+                position_seconds: n.position_seconds,
+            });
+            ShowSummary {
+                id: show.id,
+                name: show.name,
+                next_up,
+            }
+        })
+        .collect();
+    Json(summaries)
+}
+
+pub async fn get_show(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<ShowDetail>, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    let show = db::get_show(&conn, id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let episodes = db::list_episodes(&conn, id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let progress = progress_map(&conn, &episodes);
+    let episode_json = episodes
+        .into_iter()
+        .map(|e| {
+            let p = progress.get(&e.id);
+            EpisodeJson {
+                id: e.id,
+                season: e.season,
+                episode: e.episode,
+                title: e.title,
+                duration_seconds: e.duration_seconds,
+                excluded: e.excluded,
+                watched: p.map(|p| p.watched).unwrap_or(false),
+                position_seconds: p.map(|p| p.position_seconds).unwrap_or(0.0),
+            }
+        })
+        .collect();
+    Ok(Json(ShowDetail {
+        id: show.id,
+        name: show.name,
+        episodes: episode_json,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filename::ParsedEpisode;
+    use axum::routing::get;
+    use axum::Router;
+    use http_body_util::BodyExt;
+    use rusqlite::Connection;
+    use std::sync::{Arc, Mutex};
+    use tower::ServiceExt;
+
+    fn state_with_one_show_two_episodes() -> AppState {
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        let show_id = db::upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        db::upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 1,
+                title: "Pilot".to_string(),
+            },
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            Some(2700.0),
+        )
+        .unwrap();
+        db::upsert_episode(
+            &conn,
+            show_id,
+            &ParsedEpisode {
+                season: 1,
+                episode: 2,
+                title: "Cat's in the Bag".to_string(),
+            },
+            "/tv/Breaking Bad/S01E02 - Cat's in the Bag.m4v",
+            Some(2600.0),
+        )
+        .unwrap();
+        AppState {
+            db: Arc::new(Mutex::new(conn)),
+            tv_root: "/tv".into(),
+        }
+    }
+
+    fn router(state: AppState) -> Router {
+        Router::new()
+            .route("/api/shows", get(list_shows))
+            .route("/api/shows/:id", get(get_show))
+            .with_state(state)
+    }
+
+    #[tokio::test]
+    async fn list_shows_includes_next_up() {
+        let app = router(state_with_one_show_two_episodes());
+        let request = axum::http::Request::builder()
+            .uri("/api/shows")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json[0]["name"], "Breaking Bad");
+        assert_eq!(json[0]["next_up"]["episode"], 1);
+    }
+
+    #[tokio::test]
+    async fn get_show_returns_all_episodes() {
+        let state = state_with_one_show_two_episodes();
+        let show_id = db::list_shows(&state.db.lock().unwrap()).unwrap()[0].id;
+        let app = router(state);
+
+        let request = axum::http::Request::builder()
+            .uri(format!("/api/shows/{show_id}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["episodes"].as_array().unwrap().len(), 2);
+        assert_eq!(json["episodes"][0]["title"], "Pilot");
+        assert_eq!(json["episodes"][0]["watched"], false);
+    }
+
+    #[tokio::test]
+    async fn get_show_returns_404_for_unknown_id() {
+        let app = router(state_with_one_show_two_episodes());
+        let request = axum::http::Request::builder()
+            .uri("/api/shows/999")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+}
