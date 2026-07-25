@@ -1,5 +1,7 @@
+mod db;
 mod ffprobe;
 mod filename;
+mod models;
 
 use axum::{routing::get, Router};
 
