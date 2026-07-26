@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>binger</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <h1>binger</h1>
+    <button id="rescan-button">Rescan</button>
+  </header>
+
+  <main id="home-view">
+    <ul id="show-list"></ul>
+  </main>
+
+  <main id="show-view" hidden>
+    <button id="back-to-home">&larr; Shows</button>
+    <h2 id="show-title"></h2>
+    <ul id="episode-list"></ul>
+  </main>
+
+  <main id="player-view" hidden>
+    <button id="back-to-show">&larr; Episodes</button>
+    <h2 id="player-title"></h2>
+    <video id="player" controls></video>
+    <button id="play-next-button" hidden>Play next episode</button>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

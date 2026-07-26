@@ -1,0 +1,43 @@
+body {
+  font-family: system-ui, sans-serif;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+ul {
+  list-style: none;
+  padding: 0;
+}
+
+li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.5rem;
+  border-bottom: 1px solid #ccc;
+  cursor: pointer;
+}
+
+li.excluded {
+  opacity: 0.5;
+}
+
+li.excluded .episode-main {
+  cursor: default;
+  pointer-events: none;
+}
+
+video {
+  width: 100%;
+}
+
+[hidden] {
+  display: none;
+}
