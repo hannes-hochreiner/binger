@@ -93,7 +93,7 @@ function loadPlayer(episode) {
   progressTimer = setInterval(saveProgress, 10_000);
 
   player.onended = async () => {
-    await saveProgress();
+    await saveProgress(true);
     playNextButton.hidden = false;
   };
 
@@ -101,12 +101,12 @@ function loadPlayer(episode) {
   player.play();
 }
 
-async function saveProgress() {
+async function saveProgress(ended = false) {
   if (currentEpisodeId === null || player.currentTime === 0) return;
   await fetch(`/api/episodes/${currentEpisodeId}/progress`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ position_seconds: player.currentTime }),
+    body: JSON.stringify({ position_seconds: player.currentTime, ended }),
   });
 }
 

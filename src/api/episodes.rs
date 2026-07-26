@@ -27,6 +27,8 @@ pub async fn set_excluded(
 #[derive(Deserialize)]
 pub struct ProgressBody {
     pub position_seconds: f64,
+    #[serde(default)]
+    pub ended: bool,
 }
 
 const WATCHED_THRESHOLD_SECONDS: f64 = 30.0;
@@ -40,10 +42,11 @@ pub async fn update_progress(
     let episode = db::get_episode(&conn, id)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
-    let watched = episode
-        .duration_seconds
-        .map(|d| body.position_seconds >= d - WATCHED_THRESHOLD_SECONDS)
-        .unwrap_or(false);
+    let watched = body.ended
+        || episode
+            .duration_seconds
+            .map(|d| body.position_seconds >= d - WATCHED_THRESHOLD_SECONDS)
+            .unwrap_or(false);
     db::upsert_progress(&conn, id, body.position_seconds, watched)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(StatusCode::NO_CONTENT)
@@ -151,6 +154,30 @@ mod tests {
 
         let conn = db.lock().unwrap();
         assert!(!db::get_progress(&conn, ep_id).unwrap().unwrap().watched);
+    }
+
+    #[tokio::test]
+    async fn update_progress_marks_watched_when_ended_even_without_duration() {
+        let (state, ep_id) = state_with_one_episode(None);
+        let db = state.db.clone();
+        let app = router(state);
+
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/episodes/{ep_id}/progress"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                r#"{"position_seconds": 5.0, "ended": true}"#,
+            ))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let conn = db.lock().unwrap();
+        assert!(
+            db::get_progress(&conn, ep_id).unwrap().unwrap().watched,
+            "ended=true should mark watched even when duration_seconds is unknown"
+        );
     }
 
     #[tokio::test]
