@@ -1,4 +1,4 @@
-// pub mod episodes;
+pub mod episodes;
 // pub mod media;
 pub mod scan;
 pub mod shows;
