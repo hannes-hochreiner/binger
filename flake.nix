@@ -62,5 +62,47 @@
         bin = binger-bin;
         default = binger-bin;
       };
+
+      nixosModules.${system}.default = { config, lib, pkgs, ... }:
+        with lib;
+        let
+          cfg = config.hochreiner.services.binger;
+        in {
+          options.hochreiner.services.binger = {
+            enable = mkEnableOption "Enables the binger service";
+            tv_root = mkOption {
+              type = types.path;
+              description = "Path to the TV shows directory (one subfolder per show)";
+              example = "/raid/media/tv_series";
+            };
+            port = mkOption {
+              type = types.port;
+              default = 8097;
+              description = "Port binger listens on";
+            };
+          };
+
+          config = mkIf cfg.enable {
+            systemd.services."hochreiner.binger" = {
+              description = "binger TV show watcher";
+              wantedBy = [ "multi-user.target" ];
+              after = [ "network.target" ];
+              serviceConfig = let pkg = self.packages.${system}.default;
+              in {
+                Type = "simple";
+                Restart = "on-failure";
+                StateDirectory = "binger";
+                WorkingDirectory = "${pkg}";
+                Environment = [
+                  "BINGER_TV_ROOT=${cfg.tv_root}"
+                  "BINGER_DB_PATH=/var/lib/binger/binger.db"
+                  "BINGER_PORT=${toString cfg.port}"
+                  "PATH=${pkgs.ffmpeg}/bin:/run/current-system/sw/bin"
+                ];
+                ExecStart = "${pkg}/bin/binger";
+              };
+            };
+          };
+        };
     };
 }
