@@ -4,6 +4,7 @@ pub struct Config {
     pub tv_root: PathBuf,
     pub db_path: String,
     pub port: u16,
+    pub tmdb_api_key: Option<String>,
 }
 
 impl Config {
@@ -17,6 +18,7 @@ impl Config {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(8097),
+            tmdb_api_key: std::env::var("BINGER_TMDB_API_KEY").ok(),
         }
     }
 }

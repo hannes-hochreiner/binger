@@ -5,12 +5,13 @@ use std::sync::OnceLock;
 pub struct ParsedEpisode {
     pub season: i64,
     pub episode: i64,
-    pub title: String,
 }
 
 fn pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| Regex::new(r"^[Ss](\d{2})[Ee](\d{2})\s*-\s*(.+)\.m4v$").unwrap())
+    PATTERN.get_or_init(|| {
+        Regex::new(r"^(?:.*\.)?[Ss](\d{2})\.[Ee](\d{2})(?:\.part\d+)?\.m4v$").unwrap()
+    })
 }
 
 pub fn parse_episode_filename(filename: &str) -> Option<ParsedEpisode> {
@@ -18,7 +19,6 @@ pub fn parse_episode_filename(filename: &str) -> Option<ParsedEpisode> {
     Some(ParsedEpisode {
         season: caps[1].parse().ok()?,
         episode: caps[2].parse().ok()?,
-        title: caps[3].to_string(),
     })
 }
 
@@ -27,39 +27,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_standard_filename() {
-        let parsed = parse_episode_filename("S01E02 - Pilot.m4v").unwrap();
+    fn parses_dot_separated_filename_with_show_name_prefix() {
+        let parsed = parse_episode_filename("NCIS.S20.E08.m4v").unwrap();
         assert_eq!(
             parsed,
             ParsedEpisode {
-                season: 1,
-                episode: 2,
-                title: "Pilot".to_string()
+                season: 20,
+                episode: 8,
             }
         );
     }
 
     #[test]
-    fn parses_lowercase_prefix() {
-        let parsed = parse_episode_filename("s01e02 - Pilot.m4v").unwrap();
-        assert_eq!(parsed.season, 1);
-        assert_eq!(parsed.episode, 2);
+    fn parses_show_name_with_spaces_and_apostrophe() {
+        let parsed = parse_episode_filename("NCIS Hawai'i.S02.E10.m4v").unwrap();
+        assert_eq!(parsed.season, 2);
+        assert_eq!(parsed.episode, 10);
     }
 
     #[test]
-    fn title_can_contain_dashes() {
-        let parsed = parse_episode_filename("S02E10 - Face - Off.m4v").unwrap();
-        assert_eq!(parsed.title, "Face - Off");
+    fn parses_lowercase_markers() {
+        let parsed = parse_episode_filename("ncis.s20.e08.m4v").unwrap();
+        assert_eq!(parsed.season, 20);
+        assert_eq!(parsed.episode, 8);
+    }
+
+    #[test]
+    fn parses_filename_with_part_suffix() {
+        let parsed = parse_episode_filename("NCIS.S20.E10.part1.m4v").unwrap();
+        assert_eq!(parsed.season, 20);
+        assert_eq!(parsed.episode, 10);
     }
 
     #[test]
     fn rejects_single_digit_season_or_episode() {
-        assert!(parse_episode_filename("S1E2 - Pilot.m4v").is_none());
+        assert!(parse_episode_filename("NCIS.S2.E8.m4v").is_none());
     }
 
     #[test]
     fn rejects_non_m4v_extension() {
-        assert!(parse_episode_filename("S01E02 - Pilot.mp4").is_none());
+        assert!(parse_episode_filename("NCIS.S20.E08.mp4").is_none());
     }
 
     #[test]

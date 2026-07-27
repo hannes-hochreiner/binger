@@ -47,22 +47,12 @@ mod tests {
         db::migrate(&conn).unwrap();
         if let Some(fp) = file_path {
             let show_id = db::upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
-            db::upsert_episode(
-                &conn,
-                show_id,
-                &crate::filename::ParsedEpisode {
-                    season: 1,
-                    episode: 1,
-                    title: "Pilot".to_string(),
-                },
-                fp,
-                None,
-            )
-            .unwrap();
+            db::upsert_episode(&conn, show_id, 1, 1, "Pilot", fp, None).unwrap();
         }
         AppState {
             db: Arc::new(Mutex::new(conn)),
             tv_root: "/tv".into(),
+            tmdb_client: None,
         }
     }
 

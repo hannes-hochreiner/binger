@@ -6,6 +6,7 @@ mod filename;
 mod models;
 mod next_up;
 mod scan;
+mod tmdb;
 
 use api::{episodes, media, scan as scan_api, shows, AppState};
 use axum::{
@@ -27,6 +28,10 @@ async fn main() {
     let state = AppState {
         db: Arc::new(Mutex::new(conn)),
         tv_root: config.tv_root.clone(),
+        tmdb_client: config
+            .tmdb_api_key
+            .clone()
+            .map(|key| Arc::new(tmdb::TmdbClient::new(key))),
     };
 
     let app = Router::new()

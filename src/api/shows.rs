@@ -116,7 +116,6 @@ pub async fn get_show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filename::ParsedEpisode;
     use axum::routing::get;
     use axum::Router;
     use http_body_util::BodyExt;
@@ -131,11 +130,9 @@ mod tests {
         db::upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 1,
-                title: "Pilot".to_string(),
-            },
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             Some(2700.0),
         )
@@ -143,11 +140,9 @@ mod tests {
         db::upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 2,
-                title: "Cat's in the Bag".to_string(),
-            },
+            1,
+            2,
+            "Cat's in the Bag",
             "/tv/Breaking Bad/S01E02 - Cat's in the Bag.m4v",
             Some(2600.0),
         )
@@ -155,6 +150,7 @@ mod tests {
         AppState {
             db: Arc::new(Mutex::new(conn)),
             tv_root: "/tv".into(),
+            tmdb_client: None,
         }
     }
 

@@ -55,7 +55,6 @@ pub async fn update_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filename::ParsedEpisode;
     use axum::routing::post;
     use axum::Router;
     use rusqlite::Connection;
@@ -69,11 +68,9 @@ mod tests {
         let ep_id = db::upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 1,
-                title: "Pilot".to_string(),
-            },
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             duration_seconds,
         )
@@ -82,6 +79,7 @@ mod tests {
             AppState {
                 db: Arc::new(Mutex::new(conn)),
                 tv_root: "/tv".into(),
+                tmdb_client: None,
             },
             ep_id,
         )

@@ -15,7 +15,13 @@ pub async fn trigger_scan(
     State(state): State<AppState>,
 ) -> Result<Json<ScanReportJson>, StatusCode> {
     let conn = state.db.lock().unwrap();
-    let report = scan_tv_root(&conn, &state.tv_root, probe_duration)
+    let fetch_title = |show_name: &str, season: i64, episode: i64| {
+        state
+            .tmdb_client
+            .as_ref()?
+            .episode_title(show_name, season, episode)
+    };
+    let report = scan_tv_root(&conn, &state.tv_root, probe_duration, fetch_title)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(ScanReportJson {
         shows_scanned: report.shows_scanned,
@@ -41,13 +47,14 @@ mod tests {
         let root = tempdir().unwrap();
         let show_dir = root.path().join("Breaking Bad");
         fs::create_dir(&show_dir).unwrap();
-        fs::write(show_dir.join("S01E01 - Pilot.m4v"), b"").unwrap();
+        fs::write(show_dir.join("Breaking Bad.S01.E01.m4v"), b"").unwrap();
 
         let conn = Connection::open_in_memory().unwrap();
         crate::db::migrate(&conn).unwrap();
         let state = AppState {
             db: Arc::new(Mutex::new(conn)),
             tv_root: root.path().to_path_buf(),
+            tmdb_client: None,
         };
         let app = Router::new()
             .route("/api/scan", post(trigger_scan))

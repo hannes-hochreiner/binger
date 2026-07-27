@@ -1,4 +1,3 @@
-use crate::filename::ParsedEpisode;
 use crate::models::{Episode, Progress, Show};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -72,7 +71,9 @@ pub fn get_show(conn: &Connection, id: i64) -> rusqlite::Result<Option<Show>> {
 pub fn upsert_episode(
     conn: &Connection,
     show_id: i64,
-    parsed: &ParsedEpisode,
+    season: i64,
+    episode: i64,
+    title: &str,
     file_path: &str,
     duration_seconds: Option<f64>,
 ) -> rusqlite::Result<i64> {
@@ -83,20 +84,27 @@ pub fn upsert_episode(
             title = excluded.title,
             file_path = excluded.file_path,
             duration_seconds = excluded.duration_seconds",
-        params![
-            show_id,
-            parsed.season,
-            parsed.episode,
-            parsed.title,
-            file_path,
-            duration_seconds
-        ],
+        params![show_id, season, episode, title, file_path, duration_seconds],
     )?;
     conn.query_row(
         "SELECT id FROM episodes WHERE show_id = ?1 AND season = ?2 AND episode = ?3",
-        params![show_id, parsed.season, parsed.episode],
+        params![show_id, season, episode],
         |row| row.get(0),
     )
+}
+
+pub fn get_episode_title(
+    conn: &Connection,
+    show_id: i64,
+    season: i64,
+    episode: i64,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT title FROM episodes WHERE show_id = ?1 AND season = ?2 AND episode = ?3",
+        params![show_id, season, episode],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 fn row_to_episode(row: &rusqlite::Row) -> rusqlite::Result<Episode> {
@@ -239,15 +247,12 @@ mod tests {
     fn upsert_episode_is_idempotent_and_updates_fields() {
         let conn = conn();
         let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
-        let parsed = ParsedEpisode {
-            season: 1,
-            episode: 1,
-            title: "Pilot".to_string(),
-        };
         let ep_id1 = upsert_episode(
             &conn,
             show_id,
-            &parsed,
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             None,
         )
@@ -255,7 +260,9 @@ mod tests {
         let ep_id2 = upsert_episode(
             &conn,
             show_id,
-            &parsed,
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             Some(2700.0),
         )
@@ -273,11 +280,9 @@ mod tests {
         let ep_id = upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 1,
-                title: "Pilot".to_string(),
-            },
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             Some(2700.0),
         )
@@ -295,11 +300,9 @@ mod tests {
         upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 1,
-                title: "Pilot".to_string(),
-            },
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             None,
         )
@@ -307,11 +310,9 @@ mod tests {
         upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 2,
-                title: "Cat's in the Bag".to_string(),
-            },
+            1,
+            2,
+            "Cat's in the Bag",
             "/tv/Breaking Bad/S01E02 - Cat's in the Bag.m4v",
             None,
         )
@@ -337,11 +338,9 @@ mod tests {
         let ep = upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 1,
-                title: "Pilot".to_string(),
-            },
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             None,
         )
@@ -361,11 +360,9 @@ mod tests {
         let ep = upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 1,
-                title: "Pilot".to_string(),
-            },
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             None,
         )
@@ -380,11 +377,9 @@ mod tests {
         let ep = upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 1,
-                title: "Pilot".to_string(),
-            },
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             Some(2700.0),
         )
@@ -405,11 +400,9 @@ mod tests {
         let ep1 = upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 1,
-                title: "Pilot".to_string(),
-            },
+            1,
+            1,
+            "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             None,
         )
@@ -417,11 +410,9 @@ mod tests {
         upsert_episode(
             &conn,
             show_id,
-            &ParsedEpisode {
-                season: 1,
-                episode: 2,
-                title: "Cat's in the Bag".to_string(),
-            },
+            1,
+            2,
+            "Cat's in the Bag",
             "/tv/Breaking Bad/S01E02 - Cat's in the Bag.m4v",
             None,
         )
