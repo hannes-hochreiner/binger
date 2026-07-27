@@ -1,4 +1,0 @@
-{
-  "nix_hash": "0fzm36qwvsw5m1pxvx5y9dd7kavfq3bbyqvkgw5j6ly8h266zphl",
-  "vendor_output": "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"/tmp/backup_btrfs_deps_cb4f1a3f-b8f7-460c-a2ab-929502639d53\""
-}

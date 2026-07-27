@@ -21,28 +21,19 @@
       ];
 
       binger-cargo-toml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
-      hashes-json = builtins.fromJSON (builtins.readFile ./hashes.json);
-      buildInputs = with pkgs; [ rustc cargo gcc ];
-      path = builtins.concatStringsSep ":" (builtins.map (input: "${input}/bin") buildInputs);
 
-      binger-deps = derivation {
-        inherit system;
-        name = "${binger-cargo-toml.package.name}-${hashes-json.nix_hash}-deps";
-        builder = "${pkgs.nushell}/bin/nu";
-        PATH = path;
-        args = [ ./builder.nu "vendor" ./. ];
+      binger-bin = pkgs.rustPlatform.buildRustPackage {
+        pname = binger-cargo-toml.package.name;
+        version = binger-cargo-toml.package.version;
+        src = ./.;
 
-        outputHashAlgo = "sha256";
-        outputHashMode = "recursive";
-        outputHash = hashes-json.nix_hash;
-      };
+        cargoLock = {
+          lockFile = ./Cargo.lock;
+        };
 
-      binger-bin = derivation {
-        inherit system;
-        name = "${binger-cargo-toml.package.name}-v${binger-cargo-toml.package.version}";
-        builder = "${pkgs.nushell}/bin/nu";
-        PATH = path;
-        args = [ ./builder.nu "build" ./. binger-deps "binger" hashes-json.vendor_output ];
+        postInstall = ''
+          cp -r static $out/static
+        '';
       };
     in {
       devShells.${system}.default = builtins.derivation {
@@ -58,8 +49,6 @@
       };
 
       packages.${system} = {
-        deps = binger-deps;
-        bin = binger-bin;
         default = binger-bin;
       };
 
