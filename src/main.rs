@@ -39,6 +39,7 @@ async fn main() {
         .route("/api/shows/:id", get(shows::get_show))
         .route("/api/scan", post(scan_api::trigger_scan))
         .route("/api/episodes/:id/exclude", post(episodes::set_excluded))
+        .route("/api/episodes/:id/watched", post(episodes::set_watched))
         .route(
             "/api/episodes/:id/progress",
             post(episodes::update_progress),
