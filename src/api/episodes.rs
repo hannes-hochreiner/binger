@@ -25,6 +25,23 @@ pub async fn set_excluded(
 }
 
 #[derive(Deserialize)]
+pub struct WatchedBody {
+    pub watched: bool,
+}
+
+pub async fn set_watched(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<WatchedBody>,
+) -> StatusCode {
+    let conn = state.db.lock().unwrap();
+    match db::set_watched(&conn, id, body.watched) {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+#[derive(Deserialize)]
 pub struct ProgressBody {
     pub position_seconds: f64,
     #[serde(default)]
@@ -191,5 +208,30 @@ mod tests {
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn watched_router(state: AppState) -> Router {
+        Router::new()
+            .route("/api/episodes/:id/watched", post(set_watched))
+            .with_state(state)
+    }
+
+    #[tokio::test]
+    async fn set_watched_persists_the_flag() {
+        let (state, ep_id) = state_with_one_episode(None);
+        let db = state.db.clone();
+        let app = watched_router(state);
+
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/episodes/{ep_id}/watched"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"watched": true}"#))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let conn = db.lock().unwrap();
+        assert!(db::get_progress(&conn, ep_id).unwrap().unwrap().watched);
     }
 }

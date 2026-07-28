@@ -66,8 +66,21 @@ async function loadShow(showId) {
       loadShow(showId);
     });
 
+    const watchedButton = document.createElement("button");
+    watchedButton.textContent = episode.watched ? "Mark unwatched" : "Mark watched";
+    watchedButton.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      await fetch(`/api/episodes/${episode.id}/watched`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ watched: !episode.watched }),
+      });
+      loadShow(showId);
+    });
+
     li.appendChild(main);
     li.appendChild(excludeButton);
+    li.appendChild(watchedButton);
     episodeList.appendChild(li);
   }
   showOnly(showView);

@@ -201,6 +201,18 @@ pub fn upsert_progress(
     Ok(())
 }
 
+pub fn set_watched(conn: &Connection, episode_id: i64, watched: bool) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO progress (episode_id, position_seconds, watched, updated_at)
+         VALUES (?1, 0, ?2, datetime('now'))
+         ON CONFLICT(episode_id) DO UPDATE SET
+            watched = excluded.watched,
+            updated_at = excluded.updated_at",
+        params![episode_id, watched as i64],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,6 +403,63 @@ mod tests {
         let progress = get_progress(&conn, ep).unwrap().unwrap();
         assert_eq!(progress.position_seconds, 2690.0);
         assert!(progress.watched);
+    }
+
+    #[test]
+    fn set_watched_creates_progress_row_when_missing() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep = upsert_episode(
+            &conn,
+            show_id,
+            1,
+            1,
+            "Pilot",
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+
+        assert!(get_progress(&conn, ep).unwrap().is_none());
+
+        set_watched(&conn, ep, true).unwrap();
+
+        let progress = get_progress(&conn, ep).unwrap().unwrap();
+        assert!(progress.watched);
+        assert_eq!(progress.position_seconds, 0.0);
+    }
+
+    #[test]
+    fn set_watched_preserves_position_seconds() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep = upsert_episode(
+            &conn,
+            show_id,
+            1,
+            1,
+            "Pilot",
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            Some(2700.0),
+        )
+        .unwrap();
+        upsert_progress(&conn, ep, 754.0, false).unwrap();
+
+        set_watched(&conn, ep, true).unwrap();
+        let progress = get_progress(&conn, ep).unwrap().unwrap();
+        assert!(progress.watched);
+        assert_eq!(
+            progress.position_seconds, 754.0,
+            "toggling watched must not change position_seconds"
+        );
+
+        set_watched(&conn, ep, false).unwrap();
+        let progress = get_progress(&conn, ep).unwrap().unwrap();
+        assert!(!progress.watched);
+        assert_eq!(
+            progress.position_seconds, 754.0,
+            "toggling watched off must not change position_seconds"
+        );
     }
 
     #[test]
