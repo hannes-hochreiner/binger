@@ -25,11 +25,32 @@ async function loadHome() {
   showList.innerHTML = "";
   for (const show of shows) {
     const li = document.createElement("li");
+
     const label = show.next_up
       ? `S${pad(show.next_up.season)}E${pad(show.next_up.episode)}`
       : "all watched";
-    li.textContent = `${show.name} — ${label}`;
-    li.addEventListener("click", () => loadShow(show.id));
+    const rowText = document.createElement("span");
+    rowText.textContent = `${show.name} — ${label}`;
+    rowText.addEventListener("click", () => loadShow(show.id));
+    li.appendChild(rowText);
+
+    if (show.next_up) {
+      const playButton = document.createElement("button");
+      playButton.textContent = `▶ S${pad(show.next_up.season)}E${pad(show.next_up.episode)}`;
+      playButton.addEventListener("click", (event) => {
+        event.stopPropagation();
+        currentShowId = show.id;
+        loadPlayer({
+          id: show.next_up.episode_id,
+          season: show.next_up.season,
+          episode: show.next_up.episode,
+          title: show.next_up.title,
+          position_seconds: show.next_up.position_seconds,
+        });
+      });
+      li.appendChild(playButton);
+    }
+
     showList.appendChild(li);
   }
 }
