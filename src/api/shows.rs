@@ -15,6 +15,7 @@ pub struct NextUpJson {
     pub episode_id: i64,
     pub season: i64,
     pub episode: i64,
+    pub title: String,
     pub position_seconds: f64,
 }
 
@@ -64,11 +65,19 @@ pub async fn list_shows(State(state): State<AppState>) -> Json<Vec<ShowSummary>>
         .map(|show| {
             let episodes = db::list_episodes(&conn, show.id).unwrap();
             let progress = progress_map(&conn, &episodes);
-            let next_up = resolve_next_up(&episodes, &progress).map(|n| NextUpJson {
-                episode_id: n.episode_id,
-                season: n.season,
-                episode: n.episode,
-                position_seconds: n.position_seconds,
+            let next_up = resolve_next_up(&episodes, &progress).map(|n| {
+                let title = episodes
+                    .iter()
+                    .find(|e| e.id == n.episode_id)
+                    .map(|e| e.title.clone())
+                    .unwrap();
+                NextUpJson {
+                    episode_id: n.episode_id,
+                    season: n.season,
+                    episode: n.episode,
+                    title,
+                    position_seconds: n.position_seconds,
+                }
             });
             ShowSummary {
                 id: show.id,
@@ -174,6 +183,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json[0]["name"], "Breaking Bad");
         assert_eq!(json[0]["next_up"]["episode"], 1);
+        assert_eq!(json[0]["next_up"]["title"], "Pilot");
     }
 
     #[tokio::test]
