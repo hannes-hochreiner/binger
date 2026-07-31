@@ -8,7 +8,6 @@ const episodeList = document.getElementById("episode-list");
 
 const player = document.getElementById("player");
 const playerTitle = document.getElementById("player-title");
-const playNextButton = document.getElementById("play-next-button");
 
 let currentShowId = null;
 let currentEpisodeId = null;
@@ -89,7 +88,6 @@ async function loadShow(showId) {
 function loadPlayer(episode) {
   currentEpisodeId = episode.id;
   playerTitle.textContent = `S${pad(episode.season)}E${pad(episode.episode)} - ${episode.title}`;
-  playNextButton.hidden = true;
   player.src = `/media/episodes/${episode.id}`;
 
   player.addEventListener(
@@ -107,7 +105,7 @@ function loadPlayer(episode) {
 
   player.onended = async () => {
     await saveProgress(true);
-    playNextButton.hidden = false;
+    playNextEpisode();
   };
 
   showOnly(playerView);
@@ -153,6 +151,5 @@ document.getElementById("back-to-show").addEventListener("click", () => {
   player.pause();
   loadShow(currentShowId);
 });
-playNextButton.addEventListener("click", playNextEpisode);
 
 loadHome();
