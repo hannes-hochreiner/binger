@@ -1,6 +1,6 @@
 [package]
 name = "binger"
-version = "0.1.7"
+version = "0.1.8"
 authors = ["Hannes Hochreiner <hannes@hochreiner.net>"]
 edition = "2021"
 publish = false
