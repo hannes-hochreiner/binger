@@ -283,6 +283,7 @@ pub fn set_watched(conn: &Connection, episode_id: i64, watched: bool) -> rusqlit
         "INSERT INTO progress (episode_id, position_seconds, watched, updated_at)
          VALUES (?1, 0, ?2, datetime('now'))
          ON CONFLICT(episode_id) DO UPDATE SET
+            position_seconds = excluded.position_seconds,
             watched = excluded.watched,
             updated_at = excluded.updated_at",
         params![episode_id, watched as i64],
@@ -516,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn set_watched_preserves_position_seconds() {
+    fn set_watched_resets_position_seconds() {
         let conn = conn();
         let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
         let ep = upsert_episode(
@@ -536,16 +537,17 @@ mod tests {
         let progress = get_progress(&conn, ep).unwrap().unwrap();
         assert!(progress.watched);
         assert_eq!(
-            progress.position_seconds, 754.0,
-            "toggling watched must not change position_seconds"
+            progress.position_seconds, 0.0,
+            "marking watched via the toggle should reset the resume position"
         );
 
+        upsert_progress(&conn, ep, 900.0, true).unwrap();
         set_watched(&conn, ep, false).unwrap();
         let progress = get_progress(&conn, ep).unwrap().unwrap();
         assert!(!progress.watched);
         assert_eq!(
-            progress.position_seconds, 754.0,
-            "toggling watched off must not change position_seconds"
+            progress.position_seconds, 0.0,
+            "marking unwatched via the toggle should reset the resume position"
         );
     }
 
