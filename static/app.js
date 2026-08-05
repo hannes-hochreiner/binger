@@ -26,8 +26,10 @@ async function loadHome() {
   for (const show of shows) {
     const li = document.createElement("li");
 
+    const nextUpPartLabel =
+      show.next_up && show.next_up.part > 1 ? ` (part ${show.next_up.part})` : "";
     const label = show.next_up
-      ? `S${pad(show.next_up.season)}E${pad(show.next_up.episode)}`
+      ? `S${pad(show.next_up.season)}E${pad(show.next_up.episode)}${nextUpPartLabel}`
       : "all watched";
     const rowText = document.createElement("span");
     rowText.textContent = `${show.name} — ${label}`;
@@ -36,7 +38,7 @@ async function loadHome() {
 
     if (show.next_up) {
       const playButton = document.createElement("button");
-      playButton.textContent = `▶ S${pad(show.next_up.season)}E${pad(show.next_up.episode)}`;
+      playButton.textContent = `▶ S${pad(show.next_up.season)}E${pad(show.next_up.episode)}${nextUpPartLabel}`;
       playButton.addEventListener("click", (event) => {
         event.stopPropagation();
         currentShowId = show.id;
@@ -44,6 +46,7 @@ async function loadHome() {
           id: show.next_up.episode_id,
           season: show.next_up.season,
           episode: show.next_up.episode,
+          part: show.next_up.part,
           title: show.next_up.title,
           position_seconds: show.next_up.position_seconds,
         });
@@ -71,7 +74,8 @@ async function loadShow(showId) {
       !episode.watched && episode.position_seconds > 0
         ? ` (${formatTime(episode.position_seconds)})`
         : "";
-    main.textContent = `${watched}S${pad(episode.season)}E${pad(episode.episode)} - ${episode.title}${resume}`;
+    const partLabel = episode.part > 1 ? ` (part ${episode.part})` : "";
+    main.textContent = `${watched}S${pad(episode.season)}E${pad(episode.episode)} - ${episode.title}${partLabel}${resume}`;
     main.addEventListener("click", () => loadPlayer(episode));
 
     const excludeButton = document.createElement("button");
@@ -108,7 +112,8 @@ async function loadShow(showId) {
 
 function loadPlayer(episode) {
   currentEpisodeId = episode.id;
-  playerTitle.textContent = `S${pad(episode.season)}E${pad(episode.episode)} - ${episode.title}`;
+  const partLabel = episode.part > 1 ? ` (part ${episode.part})` : "";
+  playerTitle.textContent = `S${pad(episode.season)}E${pad(episode.episode)} - ${episode.title}${partLabel}`;
   player.src = `/media/episodes/${episode.id}`;
 
   player.addEventListener(
