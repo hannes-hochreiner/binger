@@ -126,10 +126,22 @@ pub async fn get_show(
     }))
 }
 
+pub async fn reset_progress(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, StatusCode> {
+    let conn = state.db.lock().unwrap();
+    db::get_show(&conn, id)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    db::reset_show_progress(&conn, id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::routing::get;
+    use axum::routing::{get, post};
     use axum::Router;
     use http_body_util::BodyExt;
     use rusqlite::Connection;
@@ -173,6 +185,7 @@ mod tests {
         Router::new()
             .route("/api/shows", get(list_shows))
             .route("/api/shows/:id", get(get_show))
+            .route("/api/shows/:id/reset", post(reset_progress))
             .with_state(state)
     }
 
@@ -218,6 +231,47 @@ mod tests {
         let app = router(state_with_one_show_two_episodes());
         let request = axum::http::Request::builder()
             .uri("/api/shows/999")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn reset_progress_resets_all_episodes_for_the_show() {
+        let state = state_with_one_show_two_episodes();
+        let db = state.db.clone();
+        let show_id = db::list_shows(&db.lock().unwrap()).unwrap()[0].id;
+        let episodes = db::list_episodes(&db.lock().unwrap(), show_id).unwrap();
+        {
+            let conn = db.lock().unwrap();
+            db::upsert_progress(&conn, episodes[0].id, 2700.0, true).unwrap();
+            db::upsert_progress(&conn, episodes[1].id, 400.0, false).unwrap();
+        }
+        let app = router(state);
+
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/shows/{show_id}/reset"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let conn = db.lock().unwrap();
+        for episode in &episodes {
+            let progress = db::get_progress(&conn, episode.id).unwrap().unwrap();
+            assert!(!progress.watched);
+            assert_eq!(progress.position_seconds, 0.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_progress_returns_404_for_unknown_show() {
+        let app = router(state_with_one_show_two_episodes());
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/shows/999/reset")
             .body(axum::body::Body::empty())
             .unwrap();
         let response = app.oneshot(request).await.unwrap();

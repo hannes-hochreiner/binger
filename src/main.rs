@@ -37,6 +37,7 @@ async fn main() {
     let app = Router::new()
         .route("/api/shows", get(shows::list_shows))
         .route("/api/shows/:id", get(shows::get_show))
+        .route("/api/shows/:id/reset", post(shows::reset_progress))
         .route("/api/scan", post(scan_api::trigger_scan))
         .route("/api/episodes/:id/exclude", post(episodes::set_excluded))
         .route("/api/episodes/:id/watched", post(episodes::set_watched))
