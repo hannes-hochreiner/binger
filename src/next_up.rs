@@ -7,6 +7,8 @@ pub struct NextUp {
     pub season: i64,
     pub episode: i64,
     pub part: i64,
+    pub display_season: i64,
+    pub display_episode: i64,
     pub position_seconds: f64,
 }
 
@@ -21,6 +23,8 @@ pub fn resolve_next_up(episodes: &[Episode], progress: &HashMap<i64, Progress>) 
             season: e.season,
             episode: e.episode,
             part: e.part,
+            display_season: e.display_season,
+            display_episode: e.display_episode,
             position_seconds: progress
                 .get(&e.id)
                 .map(|p| p.position_seconds)
@@ -39,6 +43,8 @@ mod tests {
             season,
             episode,
             part,
+            display_season: season,
+            display_episode: episode,
             title: format!("S{season}E{episode}"),
             file_path: format!("/tv/S{season}E{episode}.m4v"),
             duration_seconds: Some(1800.0),
@@ -96,6 +102,18 @@ mod tests {
         );
 
         assert!(resolve_next_up(&episodes, &progress).is_none());
+    }
+
+    #[test]
+    fn carries_display_season_and_episode_through_from_the_episode() {
+        let mut ep = episode(1, 3, 21, 1, false);
+        ep.display_season = 2;
+        ep.display_episode = 21;
+        let progress = HashMap::new();
+
+        let next = resolve_next_up(&[ep], &progress).unwrap();
+        assert_eq!(next.display_season, 2);
+        assert_eq!(next.display_episode, 21);
     }
 
     #[test]

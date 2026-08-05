@@ -28,10 +28,8 @@ async function loadHome() {
   for (const show of shows) {
     const li = document.createElement("li");
 
-    const nextUpPartLabel =
-      show.next_up && show.next_up.part > 1 ? ` (part ${show.next_up.part})` : "";
     const label = show.next_up
-      ? `S${pad(show.next_up.season)}E${pad(show.next_up.episode)}${nextUpPartLabel}`
+      ? `S${pad(show.next_up.display_season)}E${pad(show.next_up.display_episode)}`
       : "all watched";
     const rowText = document.createElement("span");
     rowText.textContent = `${show.name} — ${label}`;
@@ -40,15 +38,14 @@ async function loadHome() {
 
     if (show.next_up) {
       const playButton = document.createElement("button");
-      playButton.textContent = `▶ S${pad(show.next_up.season)}E${pad(show.next_up.episode)}${nextUpPartLabel}`;
+      playButton.textContent = `▶ S${pad(show.next_up.display_season)}E${pad(show.next_up.display_episode)}`;
       playButton.addEventListener("click", (event) => {
         event.stopPropagation();
         currentShowId = show.id;
         loadPlayer({
           id: show.next_up.episode_id,
-          season: show.next_up.season,
-          episode: show.next_up.episode,
-          part: show.next_up.part,
+          display_season: show.next_up.display_season,
+          display_episode: show.next_up.display_episode,
           title: show.next_up.title,
           position_seconds: show.next_up.position_seconds,
         });
@@ -77,8 +74,7 @@ async function loadShow(showId) {
       !episode.watched && episode.position_seconds > 0
         ? ` (${formatTime(episode.position_seconds)})`
         : "";
-    const partLabel = episode.part > 1 ? ` (part ${episode.part})` : "";
-    main.textContent = `${watched}S${pad(episode.season)}E${pad(episode.episode)} - ${episode.title}${partLabel}${resume}`;
+    main.textContent = `${watched}S${pad(episode.display_season)}E${pad(episode.display_episode)} - ${episode.title}${resume}`;
     main.addEventListener("click", () => loadPlayer(episode));
 
     const excludeButton = document.createElement("button");
@@ -115,8 +111,7 @@ async function loadShow(showId) {
 
 function loadPlayer(episode) {
   currentEpisodeId = episode.id;
-  const partLabel = episode.part > 1 ? ` (part ${episode.part})` : "";
-  playerTitle.textContent = `S${pad(episode.season)}E${pad(episode.episode)} - ${episode.title}${partLabel}`;
+  playerTitle.textContent = `S${pad(episode.display_season)}E${pad(episode.display_episode)} - ${episode.title}`;
   player.src = `/media/episodes/${episode.id}`;
 
   player.addEventListener(

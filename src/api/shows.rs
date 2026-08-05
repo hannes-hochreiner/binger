@@ -16,6 +16,8 @@ pub struct NextUpJson {
     pub season: i64,
     pub episode: i64,
     pub part: i64,
+    pub display_season: i64,
+    pub display_episode: i64,
     pub title: String,
     pub position_seconds: f64,
 }
@@ -33,6 +35,8 @@ pub struct EpisodeJson {
     pub season: i64,
     pub episode: i64,
     pub part: i64,
+    pub display_season: i64,
+    pub display_episode: i64,
     pub title: String,
     pub duration_seconds: Option<f64>,
     pub excluded: bool,
@@ -78,6 +82,8 @@ pub async fn list_shows(State(state): State<AppState>) -> Json<Vec<ShowSummary>>
                     season: n.season,
                     episode: n.episode,
                     part: n.part,
+                    display_season: n.display_season,
+                    display_episode: n.display_episode,
                     title,
                     position_seconds: n.position_seconds,
                 }
@@ -111,6 +117,8 @@ pub async fn get_show(
                 season: e.season,
                 episode: e.episode,
                 part: e.part,
+                display_season: e.display_season,
+                display_episode: e.display_episode,
                 title: e.title,
                 duration_seconds: e.duration_seconds,
                 excluded: e.excluded,
@@ -324,5 +332,45 @@ mod tests {
         assert_eq!(episodes.len(), 2);
         assert_eq!(episodes[0]["part"], 1);
         assert_eq!(episodes[1]["part"], 2);
+    }
+
+    #[tokio::test]
+    async fn get_show_reports_display_season_and_episode_for_a_crossover_part() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        let show_id = db::upsert_show(&conn, "NCIS LA", "/tv/NCIS LA").unwrap();
+        db::upsert_episode_with_display(
+            &conn,
+            show_id,
+            3,
+            21,
+            2,
+            2,
+            21,
+            "Pa Make Loa (Touch of Death) (I)",
+            "/tv/NCIS LA/part2.m4v",
+            None,
+        )
+        .unwrap();
+        let state = AppState {
+            db: Arc::new(Mutex::new(conn)),
+            tv_root: "/tv".into(),
+            tmdb_client: None,
+        };
+        let app = router(state);
+
+        let request = axum::http::Request::builder()
+            .uri(format!("/api/shows/{show_id}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+        let episode = &json["episodes"][0];
+        assert_eq!(episode["season"], 3);
+        assert_eq!(episode["episode"], 21);
+        assert_eq!(episode["display_season"], 2);
+        assert_eq!(episode["display_episode"], 21);
     }
 }

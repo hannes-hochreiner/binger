@@ -14,6 +14,8 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             season INTEGER NOT NULL,
             episode INTEGER NOT NULL,
             part INTEGER NOT NULL DEFAULT 1,
+            display_season INTEGER NOT NULL,
+            display_episode INTEGER NOT NULL,
             title TEXT NOT NULL,
             file_path TEXT NOT NULL UNIQUE,
             duration_seconds REAL,
@@ -27,7 +29,8 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             updated_at TEXT NOT NULL
         );",
     )?;
-    migrate_episodes_add_part_column(conn)
+    migrate_episodes_add_part_column(conn)?;
+    migrate_episodes_add_display_columns(conn)
 }
 
 fn episodes_has_part_column(conn: &Connection) -> rusqlite::Result<bool> {
@@ -68,6 +71,8 @@ fn migrate_episodes_add_part_column(conn: &Connection) -> rusqlite::Result<()> {
                 season INTEGER NOT NULL,
                 episode INTEGER NOT NULL,
                 part INTEGER NOT NULL DEFAULT 1,
+                display_season INTEGER NOT NULL,
+                display_episode INTEGER NOT NULL,
                 title TEXT NOT NULL,
                 file_path TEXT NOT NULL UNIQUE,
                 duration_seconds REAL,
@@ -75,8 +80,10 @@ fn migrate_episodes_add_part_column(conn: &Connection) -> rusqlite::Result<()> {
                 UNIQUE(show_id, season, episode, part)
             );
             INSERT INTO episodes_new
-                (id, show_id, season, episode, part, title, file_path, duration_seconds, excluded)
-            SELECT id, show_id, season, episode, 1, title, file_path, duration_seconds, excluded
+                (id, show_id, season, episode, part, display_season, display_episode,
+                 title, file_path, duration_seconds, excluded)
+            SELECT id, show_id, season, episode, 1, season, episode,
+                   title, file_path, duration_seconds, excluded
             FROM episodes;
             DROP TABLE episodes;
             ALTER TABLE episodes_new RENAME TO episodes;",
@@ -89,6 +96,27 @@ fn migrate_episodes_add_part_column(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
 
     rebuild_result
+}
+
+fn episodes_has_display_columns(conn: &Connection) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare("PRAGMA table_info(episodes)")?;
+    let mut cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    Ok(cols.any(|c| c.map(|c| c == "display_season").unwrap_or(false)))
+}
+
+/// Databases created before `display_season`/`display_episode` existed just
+/// need the columns backfilled from `season`/`episode` — unlike the `part`
+/// migration, this doesn't touch the `UNIQUE` constraint, so a plain
+/// `ALTER TABLE` suffices without a full table rebuild.
+fn migrate_episodes_add_display_columns(conn: &Connection) -> rusqlite::Result<()> {
+    if episodes_has_display_columns(conn)? {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "ALTER TABLE episodes ADD COLUMN display_season INTEGER;
+         ALTER TABLE episodes ADD COLUMN display_episode INTEGER;
+         UPDATE episodes SET display_season = season, display_episode = episode;",
+    )
 }
 
 pub fn upsert_show(conn: &Connection, name: &str, dir_path: &str) -> rusqlite::Result<i64> {
@@ -131,8 +159,11 @@ pub fn get_show(conn: &Connection, id: i64) -> rusqlite::Result<Option<Show>> {
     .optional()
 }
 
-// `part` brings this to 8 parameters; a params-struct refactor is out of
-// scope for this change, so silence the lint rather than reshape the API.
+/// Test-only convenience wrapper: production scanning always goes through
+/// `upsert_episode_with_display`, which resolves the real display season and
+/// episode; tests that don't care about that distinction can default it to
+/// the sort season/episode via this helper.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_episode(
     conn: &Connection,
@@ -144,10 +175,43 @@ pub fn upsert_episode(
     file_path: &str,
     duration_seconds: Option<f64>,
 ) -> rusqlite::Result<i64> {
+    upsert_episode_with_display(
+        conn,
+        show_id,
+        season,
+        episode,
+        part,
+        season,
+        episode,
+        title,
+        file_path,
+        duration_seconds,
+    )
+}
+
+// `display_season`/`display_episode` bring this to 10 parameters; a
+// params-struct refactor is out of scope for this change, so silence the
+// lint rather than reshape the API.
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_episode_with_display(
+    conn: &Connection,
+    show_id: i64,
+    season: i64,
+    episode: i64,
+    part: i64,
+    display_season: i64,
+    display_episode: i64,
+    title: &str,
+    file_path: &str,
+    duration_seconds: Option<f64>,
+) -> rusqlite::Result<i64> {
     conn.execute(
-        "INSERT INTO episodes (show_id, season, episode, part, title, file_path, duration_seconds)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO episodes
+            (show_id, season, episode, part, display_season, display_episode, title, file_path, duration_seconds)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(show_id, season, episode, part) DO UPDATE SET
+            display_season = excluded.display_season,
+            display_episode = excluded.display_episode,
             title = excluded.title,
             file_path = excluded.file_path,
             duration_seconds = excluded.duration_seconds",
@@ -156,6 +220,8 @@ pub fn upsert_episode(
             season,
             episode,
             part,
+            display_season,
+            display_episode,
             title,
             file_path,
             duration_seconds
@@ -168,16 +234,20 @@ pub fn upsert_episode(
     )
 }
 
+/// Looks up a previously stored title for the real (target) episode
+/// identified by `display_season`/`display_episode`, independent of which
+/// local slot or part it was scanned into.
 pub fn get_episode_title(
     conn: &Connection,
     show_id: i64,
-    season: i64,
-    episode: i64,
+    display_season: i64,
+    display_episode: i64,
 ) -> rusqlite::Result<Option<String>> {
     conn.query_row(
-        "SELECT title FROM episodes WHERE show_id = ?1 AND season = ?2 AND episode = ?3
-         ORDER BY part ASC LIMIT 1",
-        params![show_id, season, episode],
+        "SELECT title FROM episodes
+         WHERE show_id = ?1 AND display_season = ?2 AND display_episode = ?3
+         LIMIT 1",
+        params![show_id, display_season, display_episode],
         |row| row.get(0),
     )
     .optional()
@@ -190,15 +260,17 @@ fn row_to_episode(row: &rusqlite::Row) -> rusqlite::Result<Episode> {
         season: row.get(2)?,
         episode: row.get(3)?,
         part: row.get(4)?,
-        title: row.get(5)?,
-        file_path: row.get(6)?,
-        duration_seconds: row.get(7)?,
-        excluded: row.get::<_, i64>(8)? != 0,
+        display_season: row.get(5)?,
+        display_episode: row.get(6)?,
+        title: row.get(7)?,
+        file_path: row.get(8)?,
+        duration_seconds: row.get(9)?,
+        excluded: row.get::<_, i64>(10)? != 0,
     })
 }
 
-const EPISODE_COLUMNS: &str =
-    "id, show_id, season, episode, part, title, file_path, duration_seconds, excluded";
+const EPISODE_COLUMNS: &str = "id, show_id, season, episode, part, display_season, \
+    display_episode, title, file_path, duration_seconds, excluded";
 
 pub fn list_episodes(conn: &Connection, show_id: i64) -> rusqlite::Result<Vec<Episode>> {
     let mut stmt = conn.prepare(&format!(
@@ -736,6 +808,144 @@ mod tests {
     }
 
     #[test]
+    fn upsert_episode_with_display_stores_display_season_and_episode_distinct_from_sort_keys() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "NCIS LA", "/tv/NCIS LA").unwrap();
+        let ep_id = upsert_episode_with_display(
+            &conn,
+            show_id,
+            3,
+            21,
+            1,
+            2,
+            21,
+            "Pa Make Loa (Touch of Death) (I)",
+            "/tv/NCIS LA/NCIS LA.S03.E21.part1.m4v",
+            None,
+        )
+        .unwrap();
+
+        let episode = get_episode(&conn, ep_id).unwrap().unwrap();
+        assert_eq!(episode.season, 3);
+        assert_eq!(episode.episode, 21);
+        assert_eq!(episode.display_season, 2);
+        assert_eq!(episode.display_episode, 21);
+    }
+
+    #[test]
+    fn upsert_episode_defaults_display_season_and_episode_to_sort_keys() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep_id = upsert_episode(
+            &conn,
+            show_id,
+            1,
+            1,
+            1,
+            "Pilot",
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+
+        let episode = get_episode(&conn, ep_id).unwrap().unwrap();
+        assert_eq!(episode.display_season, 1);
+        assert_eq!(episode.display_episode, 1);
+    }
+
+    #[test]
+    fn get_episode_title_matches_by_display_season_and_episode_not_sort_keys() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "NCIS LA", "/tv/NCIS LA").unwrap();
+        // Two parts share the same local (season, episode) slot but resolve
+        // to different real target episodes, so each must get its own title.
+        upsert_episode_with_display(
+            &conn,
+            show_id,
+            3,
+            21,
+            1,
+            2,
+            21,
+            "Pa Make Loa (Touch of Death) (I)",
+            "/tv/NCIS LA/NCIS LA.S03.E21.part1.m4v",
+            None,
+        )
+        .unwrap();
+        upsert_episode_with_display(
+            &conn,
+            show_id,
+            3,
+            21,
+            2,
+            3,
+            21,
+            "Touch of Death (II)",
+            "/tv/NCIS LA/NCIS LA.S03.E21.part2.m4v",
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            get_episode_title(&conn, show_id, 2, 21).unwrap(),
+            Some("Pa Make Loa (Touch of Death) (I)".to_string())
+        );
+        assert_eq!(
+            get_episode_title(&conn, show_id, 3, 21).unwrap(),
+            Some("Touch of Death (II)".to_string())
+        );
+        assert_eq!(get_episode_title(&conn, show_id, 9, 9).unwrap(), None);
+    }
+
+    #[test]
+    fn migrate_backfills_display_columns_for_a_pre_display_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Recreate the schema as it existed after the `part` column landed
+        // but before `display_season`/`display_episode` existed.
+        conn.execute_batch(
+            "CREATE TABLE shows (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                dir_path TEXT NOT NULL UNIQUE
+            );
+            CREATE TABLE episodes (
+                id INTEGER PRIMARY KEY,
+                show_id INTEGER NOT NULL REFERENCES shows(id),
+                season INTEGER NOT NULL,
+                episode INTEGER NOT NULL,
+                part INTEGER NOT NULL DEFAULT 1,
+                title TEXT NOT NULL,
+                file_path TEXT NOT NULL UNIQUE,
+                duration_seconds REAL,
+                excluded INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(show_id, season, episode, part)
+            );
+            CREATE TABLE progress (
+                episode_id INTEGER PRIMARY KEY REFERENCES episodes(id),
+                position_seconds REAL NOT NULL DEFAULT 0,
+                watched INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO shows (id, name, dir_path) VALUES (1, 'NCIS', '/tv/NCIS');
+            INSERT INTO episodes (id, show_id, season, episode, part, title, file_path)
+                VALUES (1, 1, 20, 10, 1, 'Crossover', '/tv/NCIS/NCIS.S20.E10.part1.m4v');",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let episode = get_episode(&conn, 1).unwrap().unwrap();
+        assert_eq!(episode.display_season, 20);
+        assert_eq!(episode.display_episode, 10);
+
+        // Running migrate() again is a no-op (idempotent).
+        migrate(&conn).unwrap();
+        let episode = get_episode(&conn, 1).unwrap().unwrap();
+        assert_eq!(episode.display_season, 20);
+        assert_eq!(episode.display_episode, 10);
+    }
+
+    #[test]
     fn migrate_upgrades_a_pre_part_database_in_place() {
         let conn = Connection::open_in_memory().unwrap();
         // Recreate the schema exactly as it existed before the `part` column,
@@ -777,6 +987,8 @@ mod tests {
         let episode = get_episode(&conn, 1).unwrap().unwrap();
         assert_eq!(episode.part, 1);
         assert_eq!(episode.title, "Crossover");
+        assert_eq!(episode.display_season, 20);
+        assert_eq!(episode.display_episode, 10);
 
         // progress survived the table recreation (same episode_id).
         assert_eq!(

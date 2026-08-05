@@ -12,6 +12,8 @@ pub struct Episode {
     pub season: i64,
     pub episode: i64,
     pub part: i64,
+    pub display_season: i64,
+    pub display_episode: i64,
     pub title: String,
     pub file_path: String,
     pub duration_seconds: Option<f64>,

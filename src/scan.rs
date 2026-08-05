@@ -3,6 +3,38 @@ use crate::filename::parse_episode_filename;
 use rusqlite::Connection;
 use std::path::Path;
 
+/// Determines the show name/season/episode used for the TMDB lookup and for
+/// display, by resolving `path` to its real target (a no-op for an ordinary
+/// file) and parsing that resolved filename. Cross-show crossover parts are
+/// symlinks into another show's directory (e.g. `NCIS LA.S03.E21.part2.m4v`
+/// -> `../NCIS Hawai'i/NCIS Hawai'i.S02.E21.part2.m4v`), so this yields the
+/// target's real season/episode/show rather than the link's local slot.
+/// Falls back to the link's own parsed values if resolution or parsing
+/// fails.
+fn resolve_display_identity(
+    path: &Path,
+    fallback_show: &str,
+    fallback_season: i64,
+    fallback_episode: i64,
+) -> (String, i64, i64) {
+    let fallback = || (fallback_show.to_string(), fallback_season, fallback_episode);
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return fallback();
+    };
+    let parsed = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(parse_episode_filename);
+    let show_name = canonical
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str());
+    match (parsed, show_name) {
+        (Some(p), Some(name)) => (name.to_string(), p.season, p.episode),
+        _ => fallback(),
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct ScanReport {
     pub shows_scanned: usize,
@@ -45,19 +77,28 @@ pub fn scan_tv_root(
             };
             let file_path = episode_file.path().to_string_lossy().to_string();
             let duration = probe_duration(&episode_file.path());
+            let (display_show_name, display_season, display_episode) = resolve_display_identity(
+                &episode_file.path(),
+                &show_name,
+                parsed.season,
+                parsed.episode,
+            );
             let existing_title =
-                db::get_episode_title(conn, show_id, parsed.season, parsed.episode)
+                db::get_episode_title(conn, show_id, display_season, display_episode)
                     .expect("failed to look up existing episode title");
             let title = match existing_title {
                 Some(title) if !title.is_empty() => title,
-                _ => fetch_title(&show_name, parsed.season, parsed.episode).unwrap_or_default(),
+                _ => fetch_title(&display_show_name, display_season, display_episode)
+                    .unwrap_or_default(),
             };
-            db::upsert_episode(
+            db::upsert_episode_with_display(
                 conn,
                 show_id,
                 parsed.season,
                 parsed.episode,
                 parsed.part,
+                display_season,
+                display_episode,
                 &title,
                 &file_path,
                 duration,
@@ -215,6 +256,52 @@ mod tests {
         let shows = list_shows(&conn).unwrap();
         let episodes = list_episodes(&conn, shows[0].id).unwrap();
         assert_eq!(episodes[0].title, "Pilot");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_title_and_display_identity_from_a_symlinked_crossover_part() {
+        let root = tempdir().unwrap();
+
+        let hawaii_dir = root.path().join("NCIS Hawai'i");
+        fs::create_dir(&hawaii_dir).unwrap();
+        let target = hawaii_dir.join("NCIS Hawai'i.S02.E21.part2.m4v");
+        fs::write(&target, b"").unwrap();
+
+        let la_dir = root.path().join("NCIS LA");
+        fs::create_dir(&la_dir).unwrap();
+        fs::write(la_dir.join("NCIS LA.S03.E21.part1.m4v"), b"").unwrap();
+        std::os::unix::fs::symlink(&target, la_dir.join("NCIS LA.S03.E21.part2.m4v")).unwrap();
+
+        let conn = conn();
+        let fetch_title = |show_name: &str, season: i64, episode: i64| {
+            Some(format!("{show_name} S{season}E{episode}"))
+        };
+        scan_tv_root(&conn, root.path(), stub_prober, fetch_title).unwrap();
+
+        let shows = list_shows(&conn).unwrap();
+        let la_show = shows.iter().find(|s| s.name == "NCIS LA").unwrap();
+        let episodes = list_episodes(&conn, la_show.id).unwrap();
+
+        let part1 = episodes.iter().find(|e| e.part == 1).unwrap();
+        assert_eq!(part1.season, 3);
+        assert_eq!(part1.episode, 21);
+        assert_eq!(part1.display_season, 3);
+        assert_eq!(part1.display_episode, 21);
+        assert_eq!(part1.title, "NCIS LA S3E21");
+
+        let part2 = episodes.iter().find(|e| e.part == 2).unwrap();
+        assert_eq!(
+            part2.season, 3,
+            "sort/group slot stays the local show's numbering"
+        );
+        assert_eq!(part2.episode, 21);
+        assert_eq!(
+            part2.display_season, 2,
+            "displayed season comes from the symlink target, not the link"
+        );
+        assert_eq!(part2.display_episode, 21);
+        assert_eq!(part2.title, "NCIS Hawai'i S2E21");
     }
 
     #[test]
