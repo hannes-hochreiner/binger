@@ -87,6 +87,7 @@ mod tests {
             show_id,
             1,
             1,
+            1,
             "Pilot",
             "/tv/Breaking Bad/S01E01 - Pilot.m4v",
             duration_seconds,

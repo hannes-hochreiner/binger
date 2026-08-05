@@ -36,6 +36,7 @@ mod tests {
             show_id: 1,
             season,
             episode,
+            part: 1,
             title: format!("S{season}E{episode}"),
             file_path: format!("/tv/S{season}E{episode}.m4v"),
             duration_seconds: Some(1800.0),

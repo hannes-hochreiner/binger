@@ -57,6 +57,7 @@ pub fn scan_tv_root(
                 show_id,
                 parsed.season,
                 parsed.episode,
+                parsed.part,
                 &title,
                 &file_path,
                 duration,
@@ -214,5 +215,26 @@ mod tests {
         let shows = list_shows(&conn).unwrap();
         let episodes = list_episodes(&conn, shows[0].id).unwrap();
         assert_eq!(episodes[0].title, "Pilot");
+    }
+
+    #[test]
+    fn scans_every_part_of_a_crossover_episode_as_a_distinct_episode() {
+        let root = tempdir().unwrap();
+        let show_dir = root.path().join("NCIS");
+        fs::create_dir(&show_dir).unwrap();
+        fs::write(show_dir.join("NCIS.S20.E10.part1.m4v"), b"").unwrap();
+        fs::write(show_dir.join("NCIS.S20.E10.part2.m4v"), b"").unwrap();
+        fs::write(show_dir.join("NCIS.S20.E10.part3.m4v"), b"").unwrap();
+
+        let conn = conn();
+        let report = scan_tv_root(&conn, root.path(), stub_prober, stub_no_title).unwrap();
+
+        assert_eq!(report.episodes_upserted, 3);
+        let shows = list_shows(&conn).unwrap();
+        let episodes = list_episodes(&conn, shows[0].id).unwrap();
+        assert_eq!(episodes.len(), 3);
+        let mut parts: Vec<i64> = episodes.iter().map(|e| e.part).collect();
+        parts.sort();
+        assert_eq!(parts, vec![1, 2, 3]);
     }
 }
