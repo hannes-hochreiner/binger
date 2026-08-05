@@ -49,33 +49,46 @@ fn migrate_episodes_add_part_column(conn: &Connection) -> rusqlite::Result<()> {
     // refuses to DROP TABLE episodes while progress rows still reference
     // it. Follow SQLite's documented procedure for schema changes on a
     // table that is the target of foreign keys: turn enforcement off for
-    // the duration of the rebuild (PRAGMA foreign_keys can't be toggled
-    // inside a transaction, so this has to happen before BEGIN), then
-    // restore it once the rename is committed.
-    conn.execute_batch(
-        "PRAGMA foreign_keys = OFF;
-        BEGIN TRANSACTION;
-        CREATE TABLE episodes_new (
-            id INTEGER PRIMARY KEY,
-            show_id INTEGER NOT NULL REFERENCES shows(id),
-            season INTEGER NOT NULL,
-            episode INTEGER NOT NULL,
-            part INTEGER NOT NULL DEFAULT 1,
-            title TEXT NOT NULL,
-            file_path TEXT NOT NULL UNIQUE,
-            duration_seconds REAL,
-            excluded INTEGER NOT NULL DEFAULT 0,
-            UNIQUE(show_id, season, episode, part)
-        );
-        INSERT INTO episodes_new
-            (id, show_id, season, episode, part, title, file_path, duration_seconds, excluded)
-        SELECT id, show_id, season, episode, 1, title, file_path, duration_seconds, excluded
-        FROM episodes;
-        DROP TABLE episodes;
-        ALTER TABLE episodes_new RENAME TO episodes;
-        COMMIT;
-        PRAGMA foreign_keys = ON;",
-    )
+    // the duration of the rebuild (the pragma can't be toggled while a
+    // transaction is active, so this happens before the transaction
+    // starts), do the rebuild inside a `rusqlite::Transaction` rather than
+    // literal BEGIN/COMMIT strings so a partial failure (e.g. `episodes_new`
+    // already existing from an aborted earlier attempt) rolls back
+    // automatically via `Drop` instead of leaving this connection stuck in
+    // a phantom open transaction, then restore enforcement no matter how
+    // the rebuild attempt turned out.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+
+    let rebuild_result = (|| -> rusqlite::Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE episodes_new (
+                id INTEGER PRIMARY KEY,
+                show_id INTEGER NOT NULL REFERENCES shows(id),
+                season INTEGER NOT NULL,
+                episode INTEGER NOT NULL,
+                part INTEGER NOT NULL DEFAULT 1,
+                title TEXT NOT NULL,
+                file_path TEXT NOT NULL UNIQUE,
+                duration_seconds REAL,
+                excluded INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(show_id, season, episode, part)
+            );
+            INSERT INTO episodes_new
+                (id, show_id, season, episode, part, title, file_path, duration_seconds, excluded)
+            SELECT id, show_id, season, episode, 1, title, file_path, duration_seconds, excluded
+            FROM episodes;
+            DROP TABLE episodes;
+            ALTER TABLE episodes_new RENAME TO episodes;",
+        )?;
+        tx.commit()
+    })();
+
+    // Restore enforcement regardless of whether the rebuild above
+    // succeeded or failed — this must not be skipped by an early `?`.
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+
+    rebuild_result
 }
 
 pub fn upsert_show(conn: &Connection, name: &str, dir_path: &str) -> rusqlite::Result<i64> {
@@ -673,5 +686,61 @@ mod tests {
         // Running migrate() again is a no-op (idempotent).
         migrate(&conn).unwrap();
         assert_eq!(list_episodes(&conn, 1).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn migrate_recovers_foreign_keys_and_autocommit_after_a_failed_add_part_column_attempt() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Recreate the pre-`part` schema, and additionally pre-create
+        // `episodes_new` to force the rebuild's `CREATE TABLE episodes_new`
+        // statement to fail with a name collision — simulating a prior
+        // migration attempt that was interrupted on this same live
+        // connection (not a process crash, which SQLite's own rollback
+        // journal already recovers from cleanly on next connection open).
+        conn.execute_batch(
+            "CREATE TABLE shows (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                dir_path TEXT NOT NULL UNIQUE
+            );
+            CREATE TABLE episodes (
+                id INTEGER PRIMARY KEY,
+                show_id INTEGER NOT NULL REFERENCES shows(id),
+                season INTEGER NOT NULL,
+                episode INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                file_path TEXT NOT NULL UNIQUE,
+                duration_seconds REAL,
+                excluded INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(show_id, season, episode)
+            );
+            CREATE TABLE episodes_new (bogus INTEGER);",
+        )
+        .unwrap();
+
+        let result = migrate_episodes_add_part_column(&conn);
+        assert!(
+            result.is_err(),
+            "the episodes_new name collision must make the rebuild fail"
+        );
+
+        // The connection must not be left inside a phantom open transaction.
+        assert!(
+            conn.is_autocommit(),
+            "connection must be back in autocommit mode after a failed migration attempt"
+        );
+
+        // Foreign key enforcement must have been restored, not left OFF.
+        let fk: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            fk, 1,
+            "foreign_keys must be restored to ON even after a failed migration attempt"
+        );
+
+        // The connection must still be usable for ordinary queries.
+        let one: i64 = conn.query_row("SELECT 1", [], |row| row.get(0)).unwrap();
+        assert_eq!(one, 1);
     }
 }
