@@ -38,6 +38,12 @@ video {
   width: 100%;
 }
 
+.show-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
 [hidden] {
   display: none;
 }

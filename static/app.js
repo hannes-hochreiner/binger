@@ -5,11 +5,13 @@ const playerView = document.getElementById("player-view");
 const showList = document.getElementById("show-list");
 const showTitle = document.getElementById("show-title");
 const episodeList = document.getElementById("episode-list");
+const resetSeriesButton = document.getElementById("reset-series-button");
 
 const player = document.getElementById("player");
 const playerTitle = document.getElementById("player-title");
 
 let currentShowId = null;
+let currentShowName = null;
 let currentEpisodeId = null;
 let progressTimer = null;
 
@@ -61,6 +63,7 @@ async function loadHome() {
 async function loadShow(showId) {
   currentShowId = showId;
   const show = await fetch(`/api/shows/${showId}`).then((r) => r.json());
+  currentShowName = show.name;
   showTitle.textContent = show.name;
   episodeList.innerHTML = "";
   for (const episode of show.episodes) {
@@ -175,6 +178,18 @@ document.getElementById("back-to-home").addEventListener("click", loadHome);
 document.getElementById("back-to-show").addEventListener("click", () => {
   clearInterval(progressTimer);
   player.pause();
+  loadShow(currentShowId);
+});
+
+resetSeriesButton.addEventListener("click", async () => {
+  if (
+    !window.confirm(
+      `Reset watched progress for all episodes of ${currentShowName}? This cannot be undone.`,
+    )
+  ) {
+    return;
+  }
+  await fetch(`/api/shows/${currentShowId}/reset`, { method: "POST" });
   loadShow(currentShowId);
 });
 
