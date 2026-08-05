@@ -15,6 +15,7 @@ pub struct NextUpJson {
     pub episode_id: i64,
     pub season: i64,
     pub episode: i64,
+    pub part: i64,
     pub title: String,
     pub position_seconds: f64,
 }
@@ -31,6 +32,7 @@ pub struct EpisodeJson {
     pub id: i64,
     pub season: i64,
     pub episode: i64,
+    pub part: i64,
     pub title: String,
     pub duration_seconds: Option<f64>,
     pub excluded: bool,
@@ -75,6 +77,7 @@ pub async fn list_shows(State(state): State<AppState>) -> Json<Vec<ShowSummary>>
                     episode_id: n.episode_id,
                     season: n.season,
                     episode: n.episode,
+                    part: n.part,
                     title,
                     position_seconds: n.position_seconds,
                 }
@@ -107,6 +110,7 @@ pub async fn get_show(
                 id: e.id,
                 season: e.season,
                 episode: e.episode,
+                part: e.part,
                 title: e.title,
                 duration_seconds: e.duration_seconds,
                 excluded: e.excluded,
@@ -186,6 +190,7 @@ mod tests {
         assert_eq!(json[0]["name"], "Breaking Bad");
         assert_eq!(json[0]["next_up"]["episode"], 1);
         assert_eq!(json[0]["next_up"]["title"], "Pilot");
+        assert_eq!(json[0]["next_up"]["part"], 1);
     }
 
     #[tokio::test]
@@ -205,6 +210,7 @@ mod tests {
         assert_eq!(json["episodes"].as_array().unwrap().len(), 2);
         assert_eq!(json["episodes"][0]["title"], "Pilot");
         assert_eq!(json["episodes"][0]["watched"], false);
+        assert_eq!(json["episodes"][0]["part"], 1);
     }
 
     #[tokio::test]
@@ -216,5 +222,39 @@ mod tests {
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn get_show_reports_part_for_a_crossover_episode() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        let show_id = db::upsert_show(&conn, "NCIS", "/tv/NCIS").unwrap();
+        db::upsert_episode(
+            &conn, show_id, 20, 10, 1, "Crossover", "/tv/NCIS/part1.m4v", None,
+        )
+        .unwrap();
+        db::upsert_episode(
+            &conn, show_id, 20, 10, 2, "Crossover", "/tv/NCIS/part2.m4v", None,
+        )
+        .unwrap();
+        let state = AppState {
+            db: Arc::new(Mutex::new(conn)),
+            tv_root: "/tv".into(),
+            tmdb_client: None,
+        };
+        let app = router(state);
+
+        let request = axum::http::Request::builder()
+            .uri(format!("/api/shows/{show_id}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+        let episodes = json["episodes"].as_array().unwrap();
+        assert_eq!(episodes.len(), 2);
+        assert_eq!(episodes[0]["part"], 1);
+        assert_eq!(episodes[1]["part"], 2);
     }
 }
