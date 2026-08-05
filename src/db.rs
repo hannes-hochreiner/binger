@@ -202,7 +202,7 @@ const EPISODE_COLUMNS: &str =
 
 pub fn list_episodes(conn: &Connection, show_id: i64) -> rusqlite::Result<Vec<Episode>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {EPISODE_COLUMNS} FROM episodes WHERE show_id = ?1 ORDER BY season, episode"
+        "SELECT {EPISODE_COLUMNS} FROM episodes WHERE show_id = ?1 ORDER BY season, episode, part"
     ))?;
     let rows = stmt.query_map(params![show_id], row_to_episode)?;
     rows.collect()
@@ -617,6 +617,20 @@ mod tests {
         assert_ne!(part1, part2, "each part must be its own episode row");
         let episodes = list_episodes(&conn, show_id).unwrap();
         assert_eq!(episodes.len(), 2);
+    }
+
+    #[test]
+    fn list_episodes_orders_by_season_episode_then_part() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "NCIS", "/tv/NCIS").unwrap();
+        // Insert out of part order to prove ORDER BY, not insertion order, wins.
+        upsert_episode(&conn, show_id, 20, 10, 2, "Crossover", "/tv/NCIS/part2.m4v", None).unwrap();
+        upsert_episode(&conn, show_id, 20, 10, 1, "Crossover", "/tv/NCIS/part1.m4v", None).unwrap();
+        upsert_episode(&conn, show_id, 20, 10, 3, "Crossover", "/tv/NCIS/part3.m4v", None).unwrap();
+
+        let episodes = list_episodes(&conn, show_id).unwrap();
+        let parts: Vec<i64> = episodes.iter().map(|e| e.part).collect();
+        assert_eq!(parts, vec![1, 2, 3]);
     }
 
     #[test]
