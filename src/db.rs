@@ -291,6 +291,15 @@ pub fn set_watched(conn: &Connection, episode_id: i64, watched: bool) -> rusqlit
     Ok(())
 }
 
+pub fn reset_show_progress(conn: &Connection, show_id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE progress SET position_seconds = 0, watched = 0, updated_at = datetime('now')
+         WHERE episode_id IN (SELECT id FROM episodes WHERE show_id = ?1)",
+        params![show_id],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,6 +558,68 @@ mod tests {
             progress.position_seconds, 0.0,
             "marking unwatched via the toggle should reset the resume position"
         );
+    }
+
+    #[test]
+    fn reset_show_progress_only_resets_the_target_show() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep1 = upsert_episode(
+            &conn,
+            show_id,
+            1,
+            1,
+            1,
+            "Pilot",
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            Some(2700.0),
+        )
+        .unwrap();
+        let ep2 = upsert_episode(
+            &conn,
+            show_id,
+            1,
+            2,
+            1,
+            "Cat's in the Bag",
+            "/tv/Breaking Bad/S01E02 - Cat's in the Bag.m4v",
+            Some(2600.0),
+        )
+        .unwrap();
+        upsert_progress(&conn, ep1, 2700.0, true).unwrap();
+        upsert_progress(&conn, ep2, 400.0, false).unwrap();
+
+        let other_show_id =
+            upsert_show(&conn, "Better Call Saul", "/tv/Better Call Saul").unwrap();
+        let other_ep = upsert_episode(
+            &conn,
+            other_show_id,
+            1,
+            1,
+            1,
+            "Uno",
+            "/tv/Better Call Saul/S01E01 - Uno.m4v",
+            Some(2800.0),
+        )
+        .unwrap();
+        upsert_progress(&conn, other_ep, 2800.0, true).unwrap();
+
+        reset_show_progress(&conn, show_id).unwrap();
+
+        let p1 = get_progress(&conn, ep1).unwrap().unwrap();
+        assert!(!p1.watched);
+        assert_eq!(p1.position_seconds, 0.0);
+
+        let p2 = get_progress(&conn, ep2).unwrap().unwrap();
+        assert!(!p2.watched);
+        assert_eq!(p2.position_seconds, 0.0);
+
+        let other = get_progress(&conn, other_ep).unwrap().unwrap();
+        assert!(
+            other.watched,
+            "resetting one show must not affect another show's progress"
+        );
+        assert_eq!(other.position_seconds, 2800.0);
     }
 
     #[test]
