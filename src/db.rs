@@ -589,8 +589,7 @@ mod tests {
         upsert_progress(&conn, ep1, 2700.0, true).unwrap();
         upsert_progress(&conn, ep2, 400.0, false).unwrap();
 
-        let other_show_id =
-            upsert_show(&conn, "Better Call Saul", "/tv/Better Call Saul").unwrap();
+        let other_show_id = upsert_show(&conn, "Better Call Saul", "/tv/Better Call Saul").unwrap();
         let other_ep = upsert_episode(
             &conn,
             other_show_id,
