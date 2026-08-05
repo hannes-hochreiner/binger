@@ -137,7 +137,10 @@ mod tests {
         let progress = HashMap::new();
 
         let next = resolve_next_up(&episodes, &progress).unwrap();
-        assert_eq!(next.episode_id, 2, "part 1 must be selected before part 2 or 3");
+        assert_eq!(
+            next.episode_id, 2,
+            "part 1 must be selected before part 2 or 3"
+        );
         assert_eq!(next.part, 1);
     }
 

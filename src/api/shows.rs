@@ -230,11 +230,25 @@ mod tests {
         db::migrate(&conn).unwrap();
         let show_id = db::upsert_show(&conn, "NCIS", "/tv/NCIS").unwrap();
         db::upsert_episode(
-            &conn, show_id, 20, 10, 1, "Crossover", "/tv/NCIS/part1.m4v", None,
+            &conn,
+            show_id,
+            20,
+            10,
+            1,
+            "Crossover",
+            "/tv/NCIS/part1.m4v",
+            None,
         )
         .unwrap();
         db::upsert_episode(
-            &conn, show_id, 20, 10, 2, "Crossover", "/tv/NCIS/part2.m4v", None,
+            &conn,
+            show_id,
+            20,
+            10,
+            2,
+            "Crossover",
+            "/tv/NCIS/part2.m4v",
+            None,
         )
         .unwrap();
         let state = AppState {

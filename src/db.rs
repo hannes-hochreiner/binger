@@ -624,9 +624,39 @@ mod tests {
         let conn = conn();
         let show_id = upsert_show(&conn, "NCIS", "/tv/NCIS").unwrap();
         // Insert out of part order to prove ORDER BY, not insertion order, wins.
-        upsert_episode(&conn, show_id, 20, 10, 2, "Crossover", "/tv/NCIS/part2.m4v", None).unwrap();
-        upsert_episode(&conn, show_id, 20, 10, 1, "Crossover", "/tv/NCIS/part1.m4v", None).unwrap();
-        upsert_episode(&conn, show_id, 20, 10, 3, "Crossover", "/tv/NCIS/part3.m4v", None).unwrap();
+        upsert_episode(
+            &conn,
+            show_id,
+            20,
+            10,
+            2,
+            "Crossover",
+            "/tv/NCIS/part2.m4v",
+            None,
+        )
+        .unwrap();
+        upsert_episode(
+            &conn,
+            show_id,
+            20,
+            10,
+            1,
+            "Crossover",
+            "/tv/NCIS/part1.m4v",
+            None,
+        )
+        .unwrap();
+        upsert_episode(
+            &conn,
+            show_id,
+            20,
+            10,
+            3,
+            "Crossover",
+            "/tv/NCIS/part3.m4v",
+            None,
+        )
+        .unwrap();
 
         let episodes = list_episodes(&conn, show_id).unwrap();
         let parts: Vec<i64> = episodes.iter().map(|e| e.part).collect();
