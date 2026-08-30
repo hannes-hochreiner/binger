@@ -82,6 +82,47 @@ Deno.test(
 );
 
 Deno.test(
+  "the space bar toggles play/pause on the episode page",
+  opts,
+  async () => {
+    await withApp(async ({ cdp }) => {
+      await cdp.navigate("/shows/1");
+      await cdp.click("#episode-list li .episode-main"); // first episode, autoplays
+      await sleep(1500);
+
+      const pressSpace = `(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }),
+        );
+        return null;
+      })()`;
+
+      assertEquals(
+        (await cdp.eval(SNAPSHOT)).paused,
+        false,
+        "episode is playing to start with",
+      );
+
+      await cdp.eval(pressSpace);
+      await sleep(200);
+      assertEquals(
+        (await cdp.eval(SNAPSHOT)).paused,
+        true,
+        "space bar paused playback",
+      );
+
+      await cdp.eval(pressSpace);
+      await sleep(200);
+      assertEquals(
+        (await cdp.eval(SNAPSHOT)).paused,
+        false,
+        "space bar resumed playback",
+      );
+    });
+  },
+);
+
+Deno.test(
   "auto-advance plays the episode that sequentially follows the current one",
   opts,
   async () => {

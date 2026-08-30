@@ -260,6 +260,17 @@ resetSeriesButton.addEventListener("click", async () => {
   loadShow(currentShowId, { updateUrl: false });
 });
 
+// Space bar toggles play/pause while the player is on screen, in normal or
+// fullscreen mode. Skipped when a button has focus so Space still activates it.
+window.addEventListener("keydown", (event) => {
+  if (event.code !== "Space") return;
+  if (playerView.hidden) return;
+  if (document.activeElement?.tagName === "BUTTON") return;
+  event.preventDefault();
+  if (player.paused) player.play();
+  else player.pause();
+});
+
 window.addEventListener("popstate", () => router());
 
 router();
