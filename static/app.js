@@ -21,7 +21,20 @@ function showOnly(view) {
   }
 }
 
-async function loadHome() {
+// Reflect the current view in the URL. `updateUrl: false` leaves the URL
+// untouched (used when a re-render is triggered by the router or by an in-place
+// toggle); `replace: true` swaps the current history entry instead of pushing.
+function setUrl(path, { updateUrl = true, replace = false } = {}) {
+  if (!updateUrl) return;
+  if (replace || location.pathname === path) {
+    history.replaceState({}, "", path);
+  } else {
+    history.pushState({}, "", path);
+  }
+}
+
+async function loadHome(nav = {}) {
+  setUrl("/", nav);
   showOnly(homeView);
   const shows = await fetch("/api/shows").then((r) => r.json());
   showList.innerHTML = "";
@@ -42,6 +55,7 @@ async function loadHome() {
       playButton.addEventListener("click", (event) => {
         event.stopPropagation();
         currentShowId = show.id;
+        currentShowName = show.name;
         loadPlayer({
           id: show.next_up.episode_id,
           display_season: show.next_up.display_season,
@@ -57,9 +71,15 @@ async function loadHome() {
   }
 }
 
-async function loadShow(showId) {
+async function loadShow(showId, nav = {}) {
   currentShowId = showId;
-  const show = await fetch(`/api/shows/${showId}`).then((r) => r.json());
+  const response = await fetch(`/api/shows/${showId}`);
+  if (!response.ok) {
+    loadHome({ replace: true });
+    return;
+  }
+  setUrl(`/shows/${showId}`, nav);
+  const show = await response.json();
   currentShowName = show.name;
   showTitle.textContent = show.name;
   episodeList.innerHTML = "";
@@ -86,7 +106,7 @@ async function loadShow(showId) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ excluded: !episode.excluded }),
       });
-      loadShow(showId);
+      loadShow(showId, { updateUrl: false });
     });
 
     const watchedButton = document.createElement("button");
@@ -98,7 +118,7 @@ async function loadShow(showId) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ watched: !episode.watched }),
       });
-      loadShow(showId);
+      loadShow(showId, { updateUrl: false });
     });
 
     li.appendChild(main);
@@ -109,8 +129,9 @@ async function loadShow(showId) {
   showOnly(showView);
 }
 
-function loadPlayer(episode) {
+function loadPlayer(episode, { autoplay = true, ...nav } = {}) {
   currentEpisodeId = episode.id;
+  setUrl(`/shows/${currentShowId}/episodes/${episode.id}`, nav);
   playerTitle.textContent = `S${pad(episode.display_season)}E${pad(episode.display_episode)} - ${episode.title}`;
   player.src = `/media/episodes/${episode.id}`;
 
@@ -133,7 +154,7 @@ function loadPlayer(episode) {
   };
 
   showOnly(playerView);
-  player.play();
+  if (autoplay) player.play();
 }
 
 async function saveProgress(ended = false) {
@@ -151,8 +172,44 @@ async function playNextEpisode() {
   if (next) {
     loadPlayer(next);
   } else {
-    loadShow(currentShowId);
+    loadShow(currentShowId, { replace: true });
   }
+}
+
+// Resolve an episode (with its stored progress) for a deep link, using the
+// existing show endpoint — no dedicated episode endpoint is needed.
+async function fetchEpisode(showId, episodeId) {
+  const response = await fetch(`/api/shows/${showId}`);
+  if (!response.ok) return null;
+  const show = await response.json();
+  currentShowId = show.id;
+  currentShowName = show.name;
+  return show.episodes.find((e) => e.id === episodeId) ?? null;
+}
+
+// Render whichever view the current URL points at. Called on first load and on
+// every history navigation (back/forward).
+async function router() {
+  const m = location.pathname.match(/^\/shows\/(\d+)(?:\/episodes\/(\d+))?\/?$/);
+  if (!m) {
+    loadHome({ replace: true });
+    return;
+  }
+  const showId = Number(m[1]);
+  if (!m[2]) {
+    loadShow(showId, { updateUrl: false });
+    return;
+  }
+
+  const episodeId = Number(m[2]);
+  if (currentEpisodeId === episodeId && !playerView.hidden) return;
+
+  const episode = await fetchEpisode(showId, episodeId);
+  if (!episode) {
+    loadShow(showId, { replace: true });
+    return;
+  }
+  loadPlayer(episode, { updateUrl: false, autoplay: false });
 }
 
 function pad(n) {
@@ -167,9 +224,9 @@ function formatTime(totalSeconds) {
 
 document.getElementById("rescan-button").addEventListener("click", async () => {
   await fetch("/api/scan", { method: "POST" });
-  loadHome();
+  loadHome({ updateUrl: false });
 });
-document.getElementById("back-to-home").addEventListener("click", loadHome);
+document.getElementById("back-to-home").addEventListener("click", () => loadHome());
 document.getElementById("back-to-show").addEventListener("click", () => {
   clearInterval(progressTimer);
   player.pause();
@@ -185,7 +242,9 @@ resetSeriesButton.addEventListener("click", async () => {
     return;
   }
   await fetch(`/api/shows/${currentShowId}/reset`, { method: "POST" });
-  loadShow(currentShowId);
+  loadShow(currentShowId, { updateUrl: false });
 });
 
-loadHome();
+window.addEventListener("popstate", () => router());
+
+router();
