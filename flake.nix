@@ -18,6 +18,9 @@
         gcc
         ffmpeg
         nushell
+        deno # JS runtime for frontend testing
+        chromium # headless browser for frontend end-to-end tests (driven over CDP)
+        curl # hitting the HTTP API in tests
       ];
 
       binger-cargo-toml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
