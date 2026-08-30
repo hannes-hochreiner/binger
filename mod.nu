@@ -5,6 +5,7 @@ export def build [] {
 
 export def test [] {
   cargo test
+  ^deno test --allow-all tests/frontend/
 }
 
 export def nix-build [] {

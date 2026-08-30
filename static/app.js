@@ -15,6 +15,11 @@ let currentShowName = null;
 let currentEpisodeId = null;
 let progressTimer = null;
 
+// A finished episode is normally flagged `watched`; this margin is a fallback
+// for stale progress saved right at the end. Resuming there would seek past the
+// media end and fire `ended` immediately, bouncing to the next episode.
+const FINISHED_MARGIN_SECONDS = 2;
+
 function showOnly(view) {
   for (const v of [homeView, showView, playerView]) {
     v.hidden = v !== view;
@@ -138,8 +143,15 @@ function loadPlayer(episode, { autoplay = true, ...nav } = {}) {
   player.addEventListener(
     "loadedmetadata",
     () => {
-      if (episode.position_seconds > 0) {
-        player.currentTime = episode.position_seconds;
+      // Resume from the stored position, but not for an episode that's already
+      // finished: its saved position sits at (or past) the end, and seeking
+      // there fires `ended` immediately, bouncing us to the next episode.
+      const pos = episode.position_seconds;
+      const finished =
+        episode.watched ||
+        (Number.isFinite(player.duration) && pos >= player.duration - FINISHED_MARGIN_SECONDS);
+      if (pos > 0 && !finished) {
+        player.currentTime = pos;
       }
     },
     { once: true },
@@ -168,7 +180,10 @@ async function saveProgress(ended = false) {
 
 async function playNextEpisode() {
   const show = await fetch(`/api/shows/${currentShowId}`).then((r) => r.json());
-  const next = show.episodes.find((e) => !e.excluded && !e.watched);
+  const currentIndex = show.episodes.findIndex((e) => e.id === currentEpisodeId);
+  const next = show.episodes
+    .slice(currentIndex + 1)
+    .find((e) => !e.excluded && !e.watched);
   if (next) {
     loadPlayer(next);
   } else {
