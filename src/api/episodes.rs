@@ -98,6 +98,7 @@ mod tests {
                 db: Arc::new(Mutex::new(conn)),
                 tv_root: "/tv".into(),
                 tmdb_client: None,
+                image_cache_dir: std::path::PathBuf::from("/tmp/binger-test-artwork"),
             },
             ep_id,
         )

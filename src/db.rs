@@ -1,4 +1,4 @@
-use crate::models::{Episode, Progress, Show};
+use crate::models::{Episode, Progress, Season, Show};
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -6,7 +6,9 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         "CREATE TABLE IF NOT EXISTS shows (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
-            dir_path TEXT NOT NULL UNIQUE
+            dir_path TEXT NOT NULL UNIQUE,
+            overview TEXT,
+            poster_path TEXT
         );
         CREATE TABLE IF NOT EXISTS episodes (
             id INTEGER PRIMARY KEY,
@@ -20,6 +22,8 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             file_path TEXT NOT NULL UNIQUE,
             duration_seconds REAL,
             excluded INTEGER NOT NULL DEFAULT 0,
+            overview TEXT,
+            still_path TEXT,
             UNIQUE(show_id, season, episode, part)
         );
         CREATE TABLE IF NOT EXISTS progress (
@@ -27,10 +31,45 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             position_seconds REAL NOT NULL DEFAULT 0,
             watched INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS seasons (
+            show_id INTEGER NOT NULL REFERENCES shows(id),
+            season_number INTEGER NOT NULL,
+            name TEXT,
+            overview TEXT,
+            poster_path TEXT,
+            PRIMARY KEY (show_id, season_number)
         );",
     )?;
     migrate_episodes_add_part_column(conn)?;
-    migrate_episodes_add_display_columns(conn)
+    migrate_episodes_add_display_columns(conn)?;
+    migrate_add_metadata_columns(conn)
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    Ok(cols.any(|c| c.map(|c| c == column).unwrap_or(false)))
+}
+
+/// Databases created before season/episode artwork and descriptions existed
+/// just need the extra nullable columns backfilled with NULL — a plain
+/// `ALTER TABLE` per column, no table rebuild. The `seasons` table itself is
+/// handled by the `CREATE TABLE IF NOT EXISTS` above.
+fn migrate_add_metadata_columns(conn: &Connection) -> rusqlite::Result<()> {
+    if !table_has_column(conn, "shows", "overview")? {
+        conn.execute_batch(
+            "ALTER TABLE shows ADD COLUMN overview TEXT;
+             ALTER TABLE shows ADD COLUMN poster_path TEXT;",
+        )?;
+    }
+    if !table_has_column(conn, "episodes", "overview")? {
+        conn.execute_batch(
+            "ALTER TABLE episodes ADD COLUMN overview TEXT;
+             ALTER TABLE episodes ADD COLUMN still_path TEXT;",
+        )?;
+    }
+    Ok(())
 }
 
 fn episodes_has_part_column(conn: &Connection) -> rusqlite::Result<bool> {
@@ -132,31 +171,91 @@ pub fn upsert_show(conn: &Connection, name: &str, dir_path: &str) -> rusqlite::R
     )
 }
 
+fn row_to_show(row: &rusqlite::Row) -> rusqlite::Result<Show> {
+    Ok(Show {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        dir_path: row.get(2)?,
+        overview: row.get(3)?,
+        poster_path: row.get(4)?,
+    })
+}
+
+const SHOW_COLUMNS: &str = "id, name, dir_path, overview, poster_path";
+
 pub fn list_shows(conn: &Connection) -> rusqlite::Result<Vec<Show>> {
-    let mut stmt = conn.prepare("SELECT id, name, dir_path FROM shows ORDER BY name")?;
-    let rows = stmt.query_map([], |row| {
-        Ok(Show {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            dir_path: row.get(2)?,
-        })
-    })?;
+    let mut stmt = conn.prepare(&format!("SELECT {SHOW_COLUMNS} FROM shows ORDER BY name"))?;
+    let rows = stmt.query_map([], row_to_show)?;
     rows.collect()
 }
 
 pub fn get_show(conn: &Connection, id: i64) -> rusqlite::Result<Option<Show>> {
     conn.query_row(
-        "SELECT id, name, dir_path FROM shows WHERE id = ?1",
+        &format!("SELECT {SHOW_COLUMNS} FROM shows WHERE id = ?1"),
         params![id],
-        |row| {
-            Ok(Show {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                dir_path: row.get(2)?,
-            })
-        },
+        row_to_show,
     )
     .optional()
+}
+
+pub fn upsert_show_metadata(
+    conn: &Connection,
+    show_id: i64,
+    overview: Option<&str>,
+    poster_path: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE shows SET overview = ?2, poster_path = ?3 WHERE id = ?1",
+        params![show_id, overview, poster_path],
+    )?;
+    Ok(())
+}
+
+/// True when the show has no `overview` yet — the scan uses this to skip the
+/// TMDB series-details call on rescans, mirroring the title guard.
+pub fn show_needs_metadata(conn: &Connection, show_id: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT overview IS NULL FROM shows WHERE id = ?1",
+        params![show_id],
+        |row| row.get::<_, i64>(0).map(|v| v != 0),
+    )
+}
+
+pub fn upsert_season(
+    conn: &Connection,
+    show_id: i64,
+    season_number: i64,
+    name: Option<&str>,
+    overview: Option<&str>,
+    poster_path: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO seasons (show_id, season_number, name, overview, poster_path)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(show_id, season_number) DO UPDATE SET
+            name = excluded.name,
+            overview = excluded.overview,
+            poster_path = excluded.poster_path",
+        params![show_id, season_number, name, overview, poster_path],
+    )?;
+    Ok(())
+}
+
+pub fn list_seasons(conn: &Connection, show_id: i64) -> rusqlite::Result<Vec<Season>> {
+    let mut stmt = conn.prepare(
+        "SELECT show_id, season_number, name, overview, poster_path
+         FROM seasons WHERE show_id = ?1 ORDER BY season_number",
+    )?;
+    let rows = stmt.query_map(params![show_id], |row| {
+        Ok(Season {
+            show_id: row.get(0)?,
+            season_number: row.get(1)?,
+            name: row.get(2)?,
+            overview: row.get(3)?,
+            poster_path: row.get(4)?,
+        })
+    })?;
+    rows.collect()
 }
 
 /// Test-only convenience wrapper: production scanning always goes through
@@ -266,11 +365,52 @@ fn row_to_episode(row: &rusqlite::Row) -> rusqlite::Result<Episode> {
         file_path: row.get(8)?,
         duration_seconds: row.get(9)?,
         excluded: row.get::<_, i64>(10)? != 0,
+        overview: row.get(11)?,
+        still_path: row.get(12)?,
     })
 }
 
 const EPISODE_COLUMNS: &str = "id, show_id, season, episode, part, display_season, \
-    display_episode, title, file_path, duration_seconds, excluded";
+    display_episode, title, file_path, duration_seconds, excluded, overview, still_path";
+
+pub fn set_episode_metadata(
+    conn: &Connection,
+    episode_id: i64,
+    overview: Option<&str>,
+    still_path: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE episodes SET overview = ?2, still_path = ?3 WHERE id = ?1",
+        params![episode_id, overview, still_path],
+    )?;
+    Ok(())
+}
+
+/// True when the episode slot either doesn't exist yet or has no `overview` —
+/// lets a rescan skip the TMDB season fetch for episodes already enriched,
+/// the same way `get_episode_title` guards titles. Keyed by the sort
+/// `(season, episode, part)` slot, since that's what scanning has in hand
+/// before the row is upserted.
+pub fn episode_slot_needs_metadata(
+    conn: &Connection,
+    show_id: i64,
+    season: i64,
+    episode: i64,
+    part: i64,
+) -> rusqlite::Result<bool> {
+    let overview: Option<Option<String>> = conn
+        .query_row(
+            "SELECT overview FROM episodes
+             WHERE show_id = ?1 AND season = ?2 AND episode = ?3 AND part = ?4",
+            params![show_id, season, episode, part],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match overview {
+        None => true,
+        Some(ov) => ov.is_none(),
+    })
+}
 
 pub fn list_episodes(conn: &Connection, show_id: i64) -> rusqlite::Result<Vec<Episode>> {
     let mut stmt = conn.prepare(&format!(
@@ -1014,6 +1154,229 @@ mod tests {
         // Running migrate() again is a no-op (idempotent).
         migrate(&conn).unwrap();
         assert_eq!(list_episodes(&conn, 1).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn episode_metadata_defaults_to_none_for_a_freshly_scanned_episode() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep_id = upsert_episode(
+            &conn,
+            show_id,
+            1,
+            1,
+            1,
+            "Pilot",
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+
+        let episode = get_episode(&conn, ep_id).unwrap().unwrap();
+        assert_eq!(episode.overview, None);
+        assert_eq!(episode.still_path, None);
+    }
+
+    #[test]
+    fn set_episode_metadata_persists_overview_and_still_path() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep_id = upsert_episode(
+            &conn,
+            show_id,
+            1,
+            1,
+            1,
+            "Pilot",
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+
+        set_episode_metadata(
+            &conn,
+            ep_id,
+            Some("A high school chemistry teacher turns to crime."),
+            Some("/still01.jpg"),
+        )
+        .unwrap();
+
+        let episode = get_episode(&conn, ep_id).unwrap().unwrap();
+        assert_eq!(
+            episode.overview.as_deref(),
+            Some("A high school chemistry teacher turns to crime.")
+        );
+        assert_eq!(episode.still_path.as_deref(), Some("/still01.jpg"));
+    }
+
+    #[test]
+    fn episode_slot_needs_metadata_is_true_when_the_slot_is_missing() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        assert!(episode_slot_needs_metadata(&conn, show_id, 1, 1, 1).unwrap());
+    }
+
+    #[test]
+    fn episode_slot_needs_metadata_flips_false_once_an_overview_is_set() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        let ep_id = upsert_episode(
+            &conn,
+            show_id,
+            1,
+            1,
+            1,
+            "Pilot",
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            None,
+        )
+        .unwrap();
+
+        assert!(episode_slot_needs_metadata(&conn, show_id, 1, 1, 1).unwrap());
+        set_episode_metadata(&conn, ep_id, Some("Pilot synopsis."), None).unwrap();
+        assert!(!episode_slot_needs_metadata(&conn, show_id, 1, 1, 1).unwrap());
+    }
+
+    #[test]
+    fn show_metadata_defaults_to_none_and_persists_once_set() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+
+        let show = get_show(&conn, show_id).unwrap().unwrap();
+        assert_eq!(show.overview, None);
+        assert_eq!(show.poster_path, None);
+        assert!(show_needs_metadata(&conn, show_id).unwrap());
+
+        upsert_show_metadata(
+            &conn,
+            show_id,
+            Some("Walt breaks bad."),
+            Some("/poster.jpg"),
+        )
+        .unwrap();
+
+        let show = get_show(&conn, show_id).unwrap().unwrap();
+        assert_eq!(show.overview.as_deref(), Some("Walt breaks bad."));
+        assert_eq!(show.poster_path.as_deref(), Some("/poster.jpg"));
+        assert!(!show_needs_metadata(&conn, show_id).unwrap());
+    }
+
+    #[test]
+    fn upsert_show_does_not_clobber_metadata_on_rescan() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        upsert_show_metadata(
+            &conn,
+            show_id,
+            Some("Walt breaks bad."),
+            Some("/poster.jpg"),
+        )
+        .unwrap();
+
+        // A rescan re-upserts the show by dir_path.
+        upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+
+        let show = get_show(&conn, show_id).unwrap().unwrap();
+        assert_eq!(show.overview.as_deref(), Some("Walt breaks bad."));
+        assert_eq!(show.poster_path.as_deref(), Some("/poster.jpg"));
+    }
+
+    #[test]
+    fn upsert_season_is_idempotent_and_list_seasons_orders_by_number() {
+        let conn = conn();
+        let show_id = upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+
+        upsert_season(
+            &conn,
+            show_id,
+            2,
+            Some("Season 2"),
+            Some("S2 overview"),
+            Some("/s2.jpg"),
+        )
+        .unwrap();
+        upsert_season(
+            &conn,
+            show_id,
+            1,
+            Some("Season 1"),
+            Some("S1 overview"),
+            Some("/s1.jpg"),
+        )
+        .unwrap();
+        // Re-upsert season 1 with a corrected overview.
+        upsert_season(
+            &conn,
+            show_id,
+            1,
+            Some("Season 1"),
+            Some("S1 fixed"),
+            Some("/s1.jpg"),
+        )
+        .unwrap();
+
+        let seasons = list_seasons(&conn, show_id).unwrap();
+        assert_eq!(seasons.len(), 2);
+        assert_eq!(seasons[0].season_number, 1);
+        assert_eq!(seasons[0].overview.as_deref(), Some("S1 fixed"));
+        assert_eq!(seasons[1].season_number, 2);
+        assert_eq!(seasons[1].poster_path.as_deref(), Some("/s2.jpg"));
+    }
+
+    #[test]
+    fn migrate_adds_metadata_columns_and_seasons_table_to_a_pre_metadata_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        // The schema as it existed after display columns landed but before
+        // any artwork/description metadata.
+        conn.execute_batch(
+            "CREATE TABLE shows (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                dir_path TEXT NOT NULL UNIQUE
+            );
+            CREATE TABLE episodes (
+                id INTEGER PRIMARY KEY,
+                show_id INTEGER NOT NULL REFERENCES shows(id),
+                season INTEGER NOT NULL,
+                episode INTEGER NOT NULL,
+                part INTEGER NOT NULL DEFAULT 1,
+                display_season INTEGER NOT NULL,
+                display_episode INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                file_path TEXT NOT NULL UNIQUE,
+                duration_seconds REAL,
+                excluded INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(show_id, season, episode, part)
+            );
+            CREATE TABLE progress (
+                episode_id INTEGER PRIMARY KEY REFERENCES episodes(id),
+                position_seconds REAL NOT NULL DEFAULT 0,
+                watched INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO shows (id, name, dir_path) VALUES (1, 'NCIS', '/tv/NCIS');
+            INSERT INTO episodes
+                (id, show_id, season, episode, part, display_season, display_episode, title, file_path)
+                VALUES (1, 1, 20, 10, 1, 20, 10, 'Crossover', '/tv/NCIS/NCIS.S20.E10.m4v');",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        // New columns exist and default to NULL for the pre-existing rows.
+        let show = get_show(&conn, 1).unwrap().unwrap();
+        assert_eq!(show.overview, None);
+        let episode = get_episode(&conn, 1).unwrap().unwrap();
+        assert_eq!(episode.overview, None);
+        assert_eq!(episode.still_path, None);
+
+        // The seasons table is usable.
+        upsert_season(&conn, 1, 20, Some("Season 20"), Some("ov"), None).unwrap();
+        assert_eq!(list_seasons(&conn, 1).unwrap().len(), 1);
+
+        // Idempotent.
+        migrate(&conn).unwrap();
+        assert_eq!(list_seasons(&conn, 1).unwrap().len(), 1);
     }
 
     #[test]

@@ -38,10 +38,11 @@ consider, not bugs to fix immediately.
   scroll-reset on a show with many episodes.
 - **No error surfacing in the UI.** A failed `fetch` (DB lock, network blip)
   fails silently — no toast/banner. Confusing to debug from the couch.
-- **No show artwork / unstyled lists.** TMDB's search response (already
-  called for episode titles) includes `poster_path` — pulling that in and
-  giving the home view a grid/poster layout would meaningfully improve
-  browsing for relatively little added complexity.
+- ~~**No show artwork / unstyled lists.**~~ Done (2026-08-30): show posters,
+  season covers, and episode stills are pulled from TMDB during scan, cached
+  on disk under the state dir, and served at `/artwork/...`; the home view is
+  now a poster grid and the show view groups episodes into season sections
+  with covers/descriptions.
 
 ## Explicitly not backlog items (deliberate, documented tradeoffs)
 

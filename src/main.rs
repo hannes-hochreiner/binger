@@ -1,4 +1,5 @@
 mod api;
+mod artwork;
 mod config;
 mod db;
 mod ffprobe;
@@ -36,6 +37,7 @@ fn build_router(state: AppState) -> Router {
             post(episodes::update_progress),
         )
         .route("/media/episodes/:id", get(media::stream_episode))
+        .nest_service("/artwork", ServeDir::new(state.image_cache_dir.clone()))
         .fallback_service(ServeDir::new("static").fallback(ServeFile::new("static/index.html")))
         .with_state(state)
 }
@@ -47,6 +49,8 @@ async fn main() {
     let conn = Connection::open(&config.db_path).expect("failed to open database");
     db::migrate(&conn).expect("failed to run migrations");
 
+    std::fs::create_dir_all(&config.image_cache_dir).expect("failed to create image cache dir");
+
     let state = AppState {
         db: Arc::new(Mutex::new(conn)),
         tv_root: config.tv_root.clone(),
@@ -54,6 +58,7 @@ async fn main() {
             .tmdb_api_key
             .clone()
             .map(|key| Arc::new(tmdb::TmdbClient::new(key))),
+        image_cache_dir: config.image_cache_dir.clone(),
     };
 
     let app = build_router(state);
@@ -80,6 +85,7 @@ mod tests {
             db: Arc::new(Mutex::new(conn)),
             tv_root: "/tv".into(),
             tmdb_client: None,
+            image_cache_dir: std::path::PathBuf::from("/tmp/binger-test-artwork"),
         }
     }
 

@@ -72,6 +72,16 @@
               default = 8097;
               description = "Port binger listens on";
             };
+            tmdb_api_key_file = mkOption {
+              type = types.nullOr types.path;
+              default = null;
+              description = ''
+                Path to a file containing `BINGER_TMDB_API_KEY=<key>` (systemd
+                EnvironmentFile format). When set, binger enriches shows with
+                TMDB descriptions and caches artwork under the state directory.
+              '';
+              example = "/run/secrets/binger-tmdb";
+            };
           };
 
           config = mkIf cfg.enable {
@@ -88,9 +98,12 @@
                 Environment = [
                   "BINGER_TV_ROOT=${cfg.tv_root}"
                   "BINGER_DB_PATH=/var/lib/binger/binger.db"
+                  "BINGER_IMAGE_CACHE_DIR=/var/lib/binger/images"
                   "BINGER_PORT=${toString cfg.port}"
                   "PATH=${pkgs.ffmpeg}/bin:/run/current-system/sw/bin"
                 ];
+                EnvironmentFile =
+                  lib.optional (cfg.tmdb_api_key_file != null) cfg.tmdb_api_key_file;
                 ExecStart = "${pkg}/bin/binger";
               };
             };

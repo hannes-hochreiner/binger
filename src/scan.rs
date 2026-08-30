@@ -1,7 +1,26 @@
 use crate::db;
 use crate::filename::parse_episode_filename;
+use crate::tmdb::{SeasonDetails, SeriesDetails, TmdbClient};
 use rusqlite::Connection;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+/// Source of show/season/episode descriptions and artwork paths. Abstracted
+/// so the scan can be tested without touching the network; production wires
+/// in [`TmdbClient`].
+pub trait MetadataProvider {
+    fn series_details(&self, show_name: &str) -> Option<SeriesDetails>;
+    fn season_details(&self, show_name: &str, season: i64) -> Option<SeasonDetails>;
+}
+
+impl MetadataProvider for TmdbClient {
+    fn series_details(&self, show_name: &str) -> Option<SeriesDetails> {
+        TmdbClient::series_details(self, show_name)
+    }
+    fn season_details(&self, show_name: &str, season: i64) -> Option<SeasonDetails> {
+        TmdbClient::season_details(self, show_name, season)
+    }
+}
 
 /// Determines the show name/season/episode used for the TMDB lookup and for
 /// display, by resolving `path` to its real target (a no-op for an ordinary
@@ -40,15 +59,20 @@ pub struct ScanReport {
     pub shows_scanned: usize,
     pub episodes_upserted: usize,
     pub episodes_removed: usize,
+    /// TMDB-relative artwork paths (`/abc.jpg`) referenced by anything the
+    /// scan wrote — poster covers and episode stills. The caller downloads
+    /// any that aren't cached yet, *after* releasing the DB lock.
+    pub image_paths: Vec<String>,
 }
 
 pub fn scan_tv_root(
     conn: &Connection,
     tv_root: &Path,
     probe_duration: impl Fn(&Path) -> Option<f64>,
-    fetch_title: impl Fn(&str, i64, i64) -> Option<String>,
+    metadata: Option<&dyn MetadataProvider>,
 ) -> std::io::Result<ScanReport> {
     let mut report = ScanReport::default();
+    let mut image_paths: HashSet<String> = HashSet::new();
 
     let mut show_dirs: Vec<_> = std::fs::read_dir(tv_root)?
         .filter_map(|e| e.ok())
@@ -62,6 +86,12 @@ pub fn scan_tv_root(
         let show_id = db::upsert_show(conn, &show_name, &show_path.to_string_lossy())
             .expect("failed to upsert show");
         report.shows_scanned += 1;
+
+        enrich_show(conn, show_id, &show_name, metadata, &mut image_paths);
+
+        // One TMDB season fetch is shared by every episode file in that
+        // season; `None` means "already tried and it didn't resolve".
+        let mut season_cache: HashMap<(String, i64), Option<SeasonDetails>> = HashMap::new();
 
         let mut kept_file_paths = Vec::new();
         let mut episode_files: Vec<_> = std::fs::read_dir(&show_path)?
@@ -83,15 +113,46 @@ pub fn scan_tv_root(
                 parsed.season,
                 parsed.episode,
             );
+
             let existing_title =
                 db::get_episode_title(conn, show_id, display_season, display_episode)
-                    .expect("failed to look up existing episode title");
-            let title = match existing_title {
-                Some(title) if !title.is_empty() => title,
-                _ => fetch_title(&display_show_name, display_season, display_episode)
-                    .unwrap_or_default(),
+                    .expect("failed to look up existing episode title")
+                    .filter(|t| !t.is_empty());
+
+            // Fetch the season's details only when this slot still lacks a
+            // title or a description — mirrors the existing title guard so
+            // rescans don't re-hit TMDB.
+            let needs_fetch = metadata.is_some()
+                && (existing_title.is_none()
+                    || db::episode_slot_needs_metadata(
+                        conn,
+                        show_id,
+                        parsed.season,
+                        parsed.episode,
+                        parsed.part,
+                    )
+                    .expect("failed to check episode metadata state"));
+
+            let episode_meta = if needs_fetch {
+                let mp = metadata.expect("needs_fetch implies metadata is Some");
+                season_cache
+                    .entry((display_show_name.clone(), display_season))
+                    .or_insert_with(|| mp.season_details(&display_show_name, display_season))
+                    .as_ref()
+                    .and_then(|sd| {
+                        sd.episodes
+                            .iter()
+                            .find(|e| e.episode_number == display_episode)
+                    })
+            } else {
+                None
             };
-            db::upsert_episode_with_display(
+
+            let title = existing_title
+                .or_else(|| episode_meta.and_then(|m| m.name.clone()))
+                .unwrap_or_default();
+
+            let episode_id = db::upsert_episode_with_display(
                 conn,
                 show_id,
                 parsed.season,
@@ -104,6 +165,20 @@ pub fn scan_tv_root(
                 duration,
             )
             .expect("failed to upsert episode");
+
+            if let Some(meta) = episode_meta {
+                if let Some(still) = &meta.still_path {
+                    image_paths.insert(still.clone());
+                }
+                db::set_episode_metadata(
+                    conn,
+                    episode_id,
+                    meta.overview.as_deref(),
+                    meta.still_path.as_deref(),
+                )
+                .expect("failed to store episode metadata");
+            }
+
             kept_file_paths.push(file_path);
             report.episodes_upserted += 1;
         }
@@ -112,13 +187,57 @@ pub fn scan_tv_root(
             .expect("failed to delete stale episodes");
     }
 
+    report.image_paths = image_paths.into_iter().collect();
     Ok(report)
+}
+
+/// Fills in the show's own description/poster and its season list, once.
+fn enrich_show(
+    conn: &Connection,
+    show_id: i64,
+    show_name: &str,
+    metadata: Option<&dyn MetadataProvider>,
+    image_paths: &mut HashSet<String>,
+) {
+    let Some(mp) = metadata else { return };
+    if !db::show_needs_metadata(conn, show_id).expect("failed to check show metadata state") {
+        return;
+    }
+    let Some(details) = mp.series_details(show_name) else {
+        return;
+    };
+    if let Some(poster) = &details.poster_path {
+        image_paths.insert(poster.clone());
+    }
+    db::upsert_show_metadata(
+        conn,
+        show_id,
+        details.overview.as_deref(),
+        details.poster_path.as_deref(),
+    )
+    .expect("failed to store show metadata");
+    for season in &details.seasons {
+        if let Some(poster) = &season.poster_path {
+            image_paths.insert(poster.clone());
+        }
+        db::upsert_season(
+            conn,
+            show_id,
+            season.season_number,
+            season.name.as_deref(),
+            season.overview.as_deref(),
+            season.poster_path.as_deref(),
+        )
+        .expect("failed to store season metadata");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{list_episodes, list_shows};
+    use crate::db::{list_episodes, list_seasons, list_shows};
+    use crate::tmdb::{EpisodeMeta, SeasonSummary};
+    use std::cell::RefCell;
     use std::fs;
     use tempfile::tempdir;
 
@@ -132,8 +251,71 @@ mod tests {
         Some(42.0)
     }
 
-    fn stub_no_title(_: &str, _: i64, _: i64) -> Option<String> {
-        None
+    /// In-memory [`MetadataProvider`] for scan tests: canned responses keyed
+    /// by show name (series) and (show name, season) (season), plus a call
+    /// log so tests can assert a rescan didn't re-hit it.
+    #[derive(Default)]
+    struct StubMetadata {
+        series: HashMap<String, SeriesDetails>,
+        seasons: HashMap<(String, i64), SeasonDetails>,
+        calls: RefCell<Vec<String>>,
+        panic_on_call: bool,
+    }
+
+    impl StubMetadata {
+        fn with_season(show: &str, season: i64, episodes: Vec<EpisodeMeta>) -> Self {
+            StubMetadata::default().season(show, season, episodes)
+        }
+
+        fn season(mut self, show: &str, season: i64, episodes: Vec<EpisodeMeta>) -> Self {
+            self.series
+                .entry(show.to_string())
+                .or_insert_with(|| SeriesDetails {
+                    overview: Some(format!("{show} overview")),
+                    poster_path: Some(format!("/{show}-poster.jpg")),
+                    seasons: Vec::new(),
+                })
+                .seasons
+                .push(SeasonSummary {
+                    season_number: season,
+                    name: Some(format!("Season {season}")),
+                    overview: Some(format!("{show} S{season} overview")),
+                    poster_path: Some(format!("/{show}-s{season}.jpg")),
+                });
+            self.seasons.insert(
+                (show.to_string(), season),
+                SeasonDetails {
+                    overview: Some(format!("{show} S{season} overview")),
+                    poster_path: Some(format!("/{show}-s{season}.jpg")),
+                    episodes,
+                },
+            );
+            self
+        }
+    }
+
+    impl MetadataProvider for StubMetadata {
+        fn series_details(&self, show_name: &str) -> Option<SeriesDetails> {
+            assert!(!self.panic_on_call, "series_details should not be called");
+            self.calls.borrow_mut().push(format!("series:{show_name}"));
+            self.series.get(show_name).cloned()
+        }
+        fn season_details(&self, show_name: &str, season: i64) -> Option<SeasonDetails> {
+            assert!(!self.panic_on_call, "season_details should not be called");
+            self.calls
+                .borrow_mut()
+                .push(format!("season:{show_name}:{season}"));
+            self.seasons.get(&(show_name.to_string(), season)).cloned()
+        }
+    }
+
+    fn ep(number: i64, name: &str) -> EpisodeMeta {
+        EpisodeMeta {
+            episode_number: number,
+            name: Some(name.to_string()),
+            overview: Some(format!("{name} synopsis")),
+            still_path: Some(format!("/still-{number}.jpg")),
+        }
     }
 
     #[test]
@@ -146,7 +328,7 @@ mod tests {
         fs::write(show_dir.join("notes.txt"), b"").unwrap();
 
         let conn = conn();
-        let report = scan_tv_root(&conn, root.path(), stub_prober, stub_no_title).unwrap();
+        let report = scan_tv_root(&conn, root.path(), stub_prober, None).unwrap();
 
         assert_eq!(report.shows_scanned, 1);
         assert_eq!(report.episodes_upserted, 2);
@@ -169,8 +351,8 @@ mod tests {
         fs::write(show_dir.join("Breaking Bad.S01.E01.m4v"), b"").unwrap();
 
         let conn = conn();
-        scan_tv_root(&conn, root.path(), stub_prober, stub_no_title).unwrap();
-        scan_tv_root(&conn, root.path(), stub_prober, stub_no_title).unwrap();
+        scan_tv_root(&conn, root.path(), stub_prober, None).unwrap();
+        scan_tv_root(&conn, root.path(), stub_prober, None).unwrap();
 
         let shows = list_shows(&conn).unwrap();
         assert_eq!(shows.len(), 1);
@@ -187,10 +369,10 @@ mod tests {
         fs::write(&ep2_path, b"").unwrap();
 
         let conn = conn();
-        scan_tv_root(&conn, root.path(), stub_prober, stub_no_title).unwrap();
+        scan_tv_root(&conn, root.path(), stub_prober, None).unwrap();
 
         fs::remove_file(&ep2_path).unwrap();
-        let report = scan_tv_root(&conn, root.path(), stub_prober, stub_no_title).unwrap();
+        let report = scan_tv_root(&conn, root.path(), stub_prober, None).unwrap();
 
         assert_eq!(report.episodes_removed, 1);
         let shows = list_shows(&conn).unwrap();
@@ -207,10 +389,10 @@ mod tests {
         fs::write(show_dir.join("Breaking Bad.S01.E01.m4v"), b"").unwrap();
 
         let conn = conn();
-        scan_tv_root(&conn, root.path(), stub_prober, stub_no_title).unwrap();
+        scan_tv_root(&conn, root.path(), stub_prober, None).unwrap();
 
         fs::write(show_dir.join("Breaking Bad.S01.E02.m4v"), b"").unwrap();
-        let report = scan_tv_root(&conn, root.path(), stub_prober, stub_no_title).unwrap();
+        let report = scan_tv_root(&conn, root.path(), stub_prober, None).unwrap();
 
         assert_eq!(report.episodes_upserted, 2);
         let shows = list_shows(&conn).unwrap();
@@ -218,44 +400,101 @@ mod tests {
     }
 
     #[test]
-    fn fetches_title_for_newly_discovered_episode() {
+    fn fetches_title_and_description_and_still_for_a_newly_discovered_episode() {
         let root = tempdir().unwrap();
         let show_dir = root.path().join("Breaking Bad");
         fs::create_dir(&show_dir).unwrap();
         fs::write(show_dir.join("Breaking Bad.S01.E01.m4v"), b"").unwrap();
 
         let conn = conn();
-        let fetch_title = |show_name: &str, season: i64, episode: i64| {
-            Some(format!("{show_name} S{season}E{episode}"))
-        };
-        scan_tv_root(&conn, root.path(), stub_prober, fetch_title).unwrap();
-
-        let shows = list_shows(&conn).unwrap();
-        let episodes = list_episodes(&conn, shows[0].id).unwrap();
-        assert_eq!(episodes[0].title, "Breaking Bad S1E1");
-    }
-
-    #[test]
-    fn does_not_refetch_title_for_already_titled_episode() {
-        let root = tempdir().unwrap();
-        let show_dir = root.path().join("Breaking Bad");
-        fs::create_dir(&show_dir).unwrap();
-        fs::write(show_dir.join("Breaking Bad.S01.E01.m4v"), b"").unwrap();
-
-        let conn = conn();
-        scan_tv_root(&conn, root.path(), stub_prober, |_, _, _| {
-            Some("Pilot".to_string())
-        })
-        .unwrap();
-
-        let fetch_title_panics = |_: &str, _: i64, _: i64| -> Option<String> {
-            panic!("fetch_title should not be called for an already-titled episode")
-        };
-        scan_tv_root(&conn, root.path(), stub_prober, fetch_title_panics).unwrap();
+        let meta = StubMetadata::with_season("Breaking Bad", 1, vec![ep(1, "Pilot")]);
+        scan_tv_root(&conn, root.path(), stub_prober, Some(&meta)).unwrap();
 
         let shows = list_shows(&conn).unwrap();
         let episodes = list_episodes(&conn, shows[0].id).unwrap();
         assert_eq!(episodes[0].title, "Pilot");
+        assert_eq!(episodes[0].overview.as_deref(), Some("Pilot synopsis"));
+        assert_eq!(episodes[0].still_path.as_deref(), Some("/still-1.jpg"));
+    }
+
+    #[test]
+    fn scan_records_show_and_season_descriptions_and_covers() {
+        let root = tempdir().unwrap();
+        let show_dir = root.path().join("Breaking Bad");
+        fs::create_dir(&show_dir).unwrap();
+        fs::write(show_dir.join("Breaking Bad.S01.E01.m4v"), b"").unwrap();
+
+        let conn = conn();
+        let meta = StubMetadata::with_season("Breaking Bad", 1, vec![ep(1, "Pilot")]);
+        let report = scan_tv_root(&conn, root.path(), stub_prober, Some(&meta)).unwrap();
+
+        let show = list_shows(&conn).unwrap().into_iter().next().unwrap();
+        assert_eq!(show.overview.as_deref(), Some("Breaking Bad overview"));
+        assert_eq!(
+            show.poster_path.as_deref(),
+            Some("/Breaking Bad-poster.jpg")
+        );
+
+        let seasons = list_seasons(&conn, show.id).unwrap();
+        assert_eq!(seasons.len(), 1);
+        assert_eq!(seasons[0].season_number, 1);
+        assert_eq!(
+            seasons[0].overview.as_deref(),
+            Some("Breaking Bad S1 overview")
+        );
+
+        // Every referenced cover/still path is reported for caching.
+        for path in [
+            "/Breaking Bad-poster.jpg",
+            "/Breaking Bad-s1.jpg",
+            "/still-1.jpg",
+        ] {
+            assert!(
+                report.image_paths.iter().any(|p| p == path),
+                "expected {path} in {:?}",
+                report.image_paths
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_refetch_metadata_for_an_already_enriched_episode() {
+        let root = tempdir().unwrap();
+        let show_dir = root.path().join("Breaking Bad");
+        fs::create_dir(&show_dir).unwrap();
+        fs::write(show_dir.join("Breaking Bad.S01.E01.m4v"), b"").unwrap();
+
+        let conn = conn();
+        let meta = StubMetadata::with_season("Breaking Bad", 1, vec![ep(1, "Pilot")]);
+        scan_tv_root(&conn, root.path(), stub_prober, Some(&meta)).unwrap();
+
+        let refuses = StubMetadata {
+            panic_on_call: true,
+            ..StubMetadata::default()
+        };
+        scan_tv_root(&conn, root.path(), stub_prober, Some(&refuses)).unwrap();
+
+        let shows = list_shows(&conn).unwrap();
+        let episodes = list_episodes(&conn, shows[0].id).unwrap();
+        assert_eq!(episodes[0].title, "Pilot");
+        assert_eq!(episodes[0].overview.as_deref(), Some("Pilot synopsis"));
+    }
+
+    #[test]
+    fn scan_without_a_metadata_provider_still_records_episodes_untitled() {
+        let root = tempdir().unwrap();
+        let show_dir = root.path().join("Breaking Bad");
+        fs::create_dir(&show_dir).unwrap();
+        fs::write(show_dir.join("Breaking Bad.S01.E01.m4v"), b"").unwrap();
+
+        let conn = conn();
+        scan_tv_root(&conn, root.path(), stub_prober, None).unwrap();
+
+        let shows = list_shows(&conn).unwrap();
+        let episodes = list_episodes(&conn, shows[0].id).unwrap();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].title, "");
+        assert_eq!(episodes[0].overview, None);
     }
 
     #[cfg(unix)]
@@ -274,10 +513,12 @@ mod tests {
         std::os::unix::fs::symlink(&target, la_dir.join("NCIS LA.S03.E21.part2.m4v")).unwrap();
 
         let conn = conn();
-        let fetch_title = |show_name: &str, season: i64, episode: i64| {
-            Some(format!("{show_name} S{season}E{episode}"))
-        };
-        scan_tv_root(&conn, root.path(), stub_prober, fetch_title).unwrap();
+        let meta = StubMetadata::with_season("NCIS LA", 3, vec![ep(21, "NCIS LA S3E21")]).season(
+            "NCIS Hawai'i",
+            2,
+            vec![ep(21, "NCIS Hawai'i S2E21")],
+        );
+        scan_tv_root(&conn, root.path(), stub_prober, Some(&meta)).unwrap();
 
         let shows = list_shows(&conn).unwrap();
         let la_show = shows.iter().find(|s| s.name == "NCIS LA").unwrap();
@@ -314,7 +555,7 @@ mod tests {
         fs::write(show_dir.join("NCIS.S20.E10.part3.m4v"), b"").unwrap();
 
         let conn = conn();
-        let report = scan_tv_root(&conn, root.path(), stub_prober, stub_no_title).unwrap();
+        let report = scan_tv_root(&conn, root.path(), stub_prober, None).unwrap();
 
         assert_eq!(report.episodes_upserted, 3);
         let shows = list_shows(&conn).unwrap();

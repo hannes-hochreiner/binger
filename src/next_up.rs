@@ -49,6 +49,8 @@ mod tests {
             file_path: format!("/tv/S{season}E{episode}.m4v"),
             duration_seconds: Some(1800.0),
             excluded,
+            overview: None,
+            still_path: None,
         }
     }
 

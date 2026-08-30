@@ -4,6 +4,8 @@ const playerView = document.getElementById("player-view");
 
 const showList = document.getElementById("show-list");
 const showTitle = document.getElementById("show-title");
+const showPoster = document.getElementById("show-poster");
+const showOverview = document.getElementById("show-overview");
 const episodeList = document.getElementById("episode-list");
 const resetSeriesButton = document.getElementById("reset-series-button");
 
@@ -38,6 +40,16 @@ function setUrl(path, { updateUrl = true, replace = false } = {}) {
   }
 }
 
+// TMDB artwork is served from the local disk cache; `path` is the stored
+// TMDB-relative path like `/abc.jpg`. Returns null when there's no artwork.
+function artworkUrl(path) {
+  return path ? `/artwork${path}` : null;
+}
+
+function slotLabel(episode) {
+  return `S${pad(episode.display_season)}E${pad(episode.display_episode)}`;
+}
+
 async function loadHome(nav = {}) {
   setUrl("/", nav);
   showOnly(homeView);
@@ -45,18 +57,41 @@ async function loadHome(nav = {}) {
   showList.innerHTML = "";
   for (const show of shows) {
     const li = document.createElement("li");
+    li.className = "show-card";
 
-    const label = show.next_up
-      ? `S${pad(show.next_up.display_season)}E${pad(show.next_up.display_episode)}`
-      : "all watched";
-    const rowText = document.createElement("span");
-    rowText.textContent = `${show.name} — ${label}`;
-    rowText.addEventListener("click", () => loadShow(show.id));
-    li.appendChild(rowText);
+    const open = document.createElement("button");
+    open.className = "show-open";
+    open.setAttribute("aria-label", `Open ${show.name}`);
+    const poster = artworkUrl(show.poster_path);
+    if (poster) {
+      const img = document.createElement("img");
+      img.className = "poster";
+      img.loading = "lazy";
+      img.alt = "";
+      img.src = poster;
+      open.appendChild(img);
+    } else {
+      const placeholder = document.createElement("div");
+      placeholder.className = "poster poster--empty";
+      placeholder.textContent = show.name;
+      open.appendChild(placeholder);
+    }
+    open.addEventListener("click", () => loadShow(show.id));
+    li.appendChild(open);
 
+    const name = document.createElement("div");
+    name.className = "show-name";
+    name.textContent = show.name;
+    name.addEventListener("click", () => loadShow(show.id));
+    li.appendChild(name);
+
+    const nextUp = document.createElement("div");
+    nextUp.className = "next-up";
     if (show.next_up) {
+      const label = document.createElement("span");
+      label.textContent = `Next: ${slotLabel(show.next_up)}`;
       const playButton = document.createElement("button");
-      playButton.textContent = `▶ S${pad(show.next_up.display_season)}E${pad(show.next_up.display_episode)}`;
+      playButton.textContent = `▶ ${slotLabel(show.next_up)}`;
       playButton.addEventListener("click", (event) => {
         event.stopPropagation();
         currentShowId = show.id;
@@ -69,11 +104,132 @@ async function loadHome(nav = {}) {
           position_seconds: show.next_up.position_seconds,
         });
       });
-      li.appendChild(playButton);
+      nextUp.append(label, playButton);
+    } else {
+      nextUp.textContent = "All watched";
     }
+    li.appendChild(nextUp);
 
     showList.appendChild(li);
   }
+}
+
+// Episodes come back ordered by (season, episode, part); keep that order but
+// split them into per-season sections. Grouping key is the sort `season`, so a
+// crossover part stays with its local season.
+function groupBySeason(episodes) {
+  const groups = [];
+  for (const episode of episodes) {
+    let group = groups[groups.length - 1];
+    if (!group || group.season !== episode.season) {
+      group = { season: episode.season, episodes: [] };
+      groups.push(group);
+    }
+    group.episodes.push(episode);
+  }
+  return groups;
+}
+
+function renderSeasonHeader(season, meta) {
+  const header = document.createElement("header");
+  header.className = "season-header";
+
+  const cover = artworkUrl(meta?.poster_path);
+  if (cover) {
+    const img = document.createElement("img");
+    img.className = "season-cover";
+    img.loading = "lazy";
+    img.alt = "";
+    img.src = cover;
+    header.appendChild(img);
+  }
+
+  const text = document.createElement("div");
+  const heading = document.createElement("h3");
+  heading.textContent = meta?.name?.trim() || `Season ${season}`;
+  text.appendChild(heading);
+  if (meta?.overview) {
+    const overview = document.createElement("p");
+    overview.className = "overview";
+    overview.textContent = meta.overview;
+    text.appendChild(overview);
+  }
+  header.appendChild(text);
+  return header;
+}
+
+function renderEpisodeRow(episode, showId) {
+  const li = document.createElement("li");
+  li.className = episode.excluded ? "excluded" : "";
+
+  const still = artworkUrl(episode.still_path);
+  if (still) {
+    const img = document.createElement("img");
+    img.className = "still";
+    img.loading = "lazy";
+    img.alt = "";
+    img.src = still;
+    li.appendChild(img);
+  } else {
+    li.appendChild(
+      Object.assign(document.createElement("div"), {
+        className: "still still--empty",
+      }),
+    );
+  }
+
+  const body = document.createElement("div");
+  body.className = "episode-body";
+
+  const main = document.createElement("span");
+  main.className = "episode-main";
+  const watched = episode.watched ? "✓ " : "";
+  const resume =
+    !episode.watched && episode.position_seconds > 0
+      ? ` (${formatTime(episode.position_seconds)})`
+      : "";
+  main.textContent = `${watched}${slotLabel(episode)} - ${episode.title}${resume}`;
+  main.addEventListener("click", () => loadPlayer(episode));
+  body.appendChild(main);
+
+  if (episode.overview) {
+    const overview = document.createElement("p");
+    overview.className = "overview";
+    overview.textContent = episode.overview;
+    body.appendChild(overview);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "episode-actions";
+
+  const excludeButton = document.createElement("button");
+  excludeButton.textContent = episode.excluded ? "Include" : "Exclude";
+  excludeButton.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    await fetch(`/api/episodes/${episode.id}/exclude`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ excluded: !episode.excluded }),
+    });
+    loadShow(showId, { updateUrl: false });
+  });
+
+  const watchedButton = document.createElement("button");
+  watchedButton.textContent = episode.watched ? "Mark unwatched" : "Mark watched";
+  watchedButton.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    await fetch(`/api/episodes/${episode.id}/watched`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ watched: !episode.watched }),
+    });
+    loadShow(showId, { updateUrl: false });
+  });
+
+  actions.append(excludeButton, watchedButton);
+  body.appendChild(actions);
+  li.appendChild(body);
+  return li;
 }
 
 async function loadShow(showId, nav = {}) {
@@ -87,49 +243,30 @@ async function loadShow(showId, nav = {}) {
   const show = await response.json();
   currentShowName = show.name;
   showTitle.textContent = show.name;
+
+  const poster = artworkUrl(show.poster_path);
+  showPoster.hidden = !poster;
+  if (poster) showPoster.src = poster;
+
+  showOverview.hidden = !show.overview;
+  showOverview.textContent = show.overview ?? "";
+
+  const seasonMeta = new Map(
+    (show.seasons ?? []).map((s) => [s.season_number, s]),
+  );
   episodeList.innerHTML = "";
-  for (const episode of show.episodes) {
-    const li = document.createElement("li");
-    li.className = episode.excluded ? "excluded" : "";
-
-    const main = document.createElement("span");
-    main.className = "episode-main";
-    const watched = episode.watched ? "✓ " : "";
-    const resume =
-      !episode.watched && episode.position_seconds > 0
-        ? ` (${formatTime(episode.position_seconds)})`
-        : "";
-    main.textContent = `${watched}S${pad(episode.display_season)}E${pad(episode.display_episode)} - ${episode.title}${resume}`;
-    main.addEventListener("click", () => loadPlayer(episode));
-
-    const excludeButton = document.createElement("button");
-    excludeButton.textContent = episode.excluded ? "Include" : "Exclude";
-    excludeButton.addEventListener("click", async (event) => {
-      event.stopPropagation();
-      await fetch(`/api/episodes/${episode.id}/exclude`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ excluded: !episode.excluded }),
-      });
-      loadShow(showId, { updateUrl: false });
-    });
-
-    const watchedButton = document.createElement("button");
-    watchedButton.textContent = episode.watched ? "Mark unwatched" : "Mark watched";
-    watchedButton.addEventListener("click", async (event) => {
-      event.stopPropagation();
-      await fetch(`/api/episodes/${episode.id}/watched`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ watched: !episode.watched }),
-      });
-      loadShow(showId, { updateUrl: false });
-    });
-
-    li.appendChild(main);
-    li.appendChild(excludeButton);
-    li.appendChild(watchedButton);
-    episodeList.appendChild(li);
+  for (const group of groupBySeason(show.episodes)) {
+    const section = document.createElement("section");
+    section.className = "season";
+    section.appendChild(
+      renderSeasonHeader(group.season, seasonMeta.get(group.season)),
+    );
+    const ul = document.createElement("ul");
+    for (const episode of group.episodes) {
+      ul.appendChild(renderEpisodeRow(episode, showId));
+    }
+    section.appendChild(ul);
+    episodeList.appendChild(section);
   }
   showOnly(showView);
 }

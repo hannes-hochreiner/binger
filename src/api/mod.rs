@@ -13,4 +13,5 @@ pub struct AppState {
     pub db: Arc<Mutex<Connection>>,
     pub tv_root: PathBuf,
     pub tmdb_client: Option<Arc<TmdbClient>>,
+    pub image_cache_dir: PathBuf,
 }

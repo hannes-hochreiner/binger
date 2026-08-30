@@ -26,6 +26,7 @@ pub struct NextUpJson {
 pub struct ShowSummary {
     pub id: i64,
     pub name: String,
+    pub poster_path: Option<String>,
     pub next_up: Option<NextUpJson>,
 }
 
@@ -38,6 +39,8 @@ pub struct EpisodeJson {
     pub display_season: i64,
     pub display_episode: i64,
     pub title: String,
+    pub overview: Option<String>,
+    pub still_path: Option<String>,
     pub duration_seconds: Option<f64>,
     pub excluded: bool,
     pub watched: bool,
@@ -45,9 +48,20 @@ pub struct EpisodeJson {
 }
 
 #[derive(Serialize)]
+pub struct SeasonJson {
+    pub season_number: i64,
+    pub name: Option<String>,
+    pub overview: Option<String>,
+    pub poster_path: Option<String>,
+}
+
+#[derive(Serialize)]
 pub struct ShowDetail {
     pub id: i64,
     pub name: String,
+    pub overview: Option<String>,
+    pub poster_path: Option<String>,
+    pub seasons: Vec<SeasonJson>,
     pub episodes: Vec<EpisodeJson>,
 }
 
@@ -91,6 +105,7 @@ pub async fn list_shows(State(state): State<AppState>) -> Json<Vec<ShowSummary>>
             ShowSummary {
                 id: show.id,
                 name: show.name,
+                poster_path: show.poster_path,
                 next_up,
             }
         })
@@ -107,6 +122,7 @@ pub async fn get_show(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let episodes = db::list_episodes(&conn, id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let seasons = db::list_seasons(&conn, id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let progress = progress_map(&conn, &episodes);
     let episode_json = episodes
         .into_iter()
@@ -120,6 +136,8 @@ pub async fn get_show(
                 display_season: e.display_season,
                 display_episode: e.display_episode,
                 title: e.title,
+                overview: e.overview,
+                still_path: e.still_path,
                 duration_seconds: e.duration_seconds,
                 excluded: e.excluded,
                 watched: p.map(|p| p.watched).unwrap_or(false),
@@ -127,9 +145,21 @@ pub async fn get_show(
             }
         })
         .collect();
+    let season_json = seasons
+        .into_iter()
+        .map(|s| SeasonJson {
+            season_number: s.season_number,
+            name: s.name,
+            overview: s.overview,
+            poster_path: s.poster_path,
+        })
+        .collect();
     Ok(Json(ShowDetail {
         id: show.id,
         name: show.name,
+        overview: show.overview,
+        poster_path: show.poster_path,
+        seasons: season_json,
         episodes: episode_json,
     }))
 }
@@ -186,6 +216,7 @@ mod tests {
             db: Arc::new(Mutex::new(conn)),
             tv_root: "/tv".into(),
             tmdb_client: None,
+            image_cache_dir: std::path::PathBuf::from("/tmp/binger-test-artwork"),
         }
     }
 
@@ -232,6 +263,89 @@ mod tests {
         assert_eq!(json["episodes"][0]["title"], "Pilot");
         assert_eq!(json["episodes"][0]["watched"], false);
         assert_eq!(json["episodes"][0]["part"], 1);
+    }
+
+    #[tokio::test]
+    async fn get_show_includes_show_and_season_and_episode_metadata() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        let show_id = db::upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        db::upsert_show_metadata(
+            &conn,
+            show_id,
+            Some("Walt breaks bad."),
+            Some("/poster.jpg"),
+        )
+        .unwrap();
+        db::upsert_season(
+            &conn,
+            show_id,
+            1,
+            Some("Season 1"),
+            Some("The cook begins."),
+            Some("/s1.jpg"),
+        )
+        .unwrap();
+        let ep_id = db::upsert_episode(
+            &conn,
+            show_id,
+            1,
+            1,
+            1,
+            "Pilot",
+            "/tv/Breaking Bad/S01E01 - Pilot.m4v",
+            Some(2700.0),
+        )
+        .unwrap();
+        db::set_episode_metadata(&conn, ep_id, Some("It begins."), Some("/still1.jpg")).unwrap();
+
+        let state = AppState {
+            db: Arc::new(Mutex::new(conn)),
+            tv_root: "/tv".into(),
+            tmdb_client: None,
+            image_cache_dir: std::path::PathBuf::from("/tmp/binger-test-artwork"),
+        };
+        let app = router(state);
+
+        let request = axum::http::Request::builder()
+            .uri(format!("/api/shows/{show_id}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(json["overview"], "Walt breaks bad.");
+        assert_eq!(json["poster_path"], "/poster.jpg");
+        assert_eq!(json["seasons"][0]["season_number"], 1);
+        assert_eq!(json["seasons"][0]["overview"], "The cook begins.");
+        assert_eq!(json["seasons"][0]["poster_path"], "/s1.jpg");
+        assert_eq!(json["episodes"][0]["overview"], "It begins.");
+        assert_eq!(json["episodes"][0]["still_path"], "/still1.jpg");
+    }
+
+    #[tokio::test]
+    async fn list_shows_summary_includes_the_poster_path() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        let show_id = db::upsert_show(&conn, "Breaking Bad", "/tv/Breaking Bad").unwrap();
+        db::upsert_show_metadata(&conn, show_id, None, Some("/poster.jpg")).unwrap();
+        let state = AppState {
+            db: Arc::new(Mutex::new(conn)),
+            tv_root: "/tv".into(),
+            tmdb_client: None,
+            image_cache_dir: std::path::PathBuf::from("/tmp/binger-test-artwork"),
+        };
+        let app = router(state);
+
+        let request = axum::http::Request::builder()
+            .uri("/api/shows")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json[0]["poster_path"], "/poster.jpg");
     }
 
     #[tokio::test]
@@ -317,6 +431,7 @@ mod tests {
             db: Arc::new(Mutex::new(conn)),
             tv_root: "/tv".into(),
             tmdb_client: None,
+            image_cache_dir: std::path::PathBuf::from("/tmp/binger-test-artwork"),
         };
         let app = router(state);
 
@@ -356,6 +471,7 @@ mod tests {
             db: Arc::new(Mutex::new(conn)),
             tv_root: "/tv".into(),
             tmdb_client: None,
+            image_cache_dir: std::path::PathBuf::from("/tmp/binger-test-artwork"),
         };
         let app = router(state);
 
