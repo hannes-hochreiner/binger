@@ -4,12 +4,23 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>binger</title>
+  <link rel="preload" href="/fonts/noto-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-  <header>
-    <h1>binger</h1>
-    <button id="rescan-button">Rescan</button>
+  <header class="app-bar">
+    <h1 class="logo">
+      <svg class="logo-mark" viewBox="0 -960 960 960" aria-hidden="true">
+        <path d="m160-840 80 160h120l-80-160h80l80 160h120l-80-160h80l80 160h120l-80-160h120q33 0 56.5 23.5T880-760v560q0 33-23.5 56.5T800-120H160q-33 0-56.5-23.5T80-200v-560q0-33 23.5-56.5T160-840Zm0 240v400h640v-400H160Zm0 0v400-400Zm160 360h320v-22q0-44-44-71t-116-27q-72 0-116 27t-44 71v22Zm216.5-183.5Q560-447 560-480t-23.5-56.5Q513-560 480-560t-56.5 23.5Q400-513 400-480t23.5 56.5Q447-400 480-400t56.5-23.5Z" />
+      </svg>
+      <span class="logo-word">binger</span>
+    </h1>
+    <button id="rescan-button" class="btn btn--primary">
+      <svg class="icon" viewBox="0 -960 960 960" aria-hidden="true">
+        <path d="M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z" />
+      </svg>
+      rescan
+    </button>
   </header>
 
   <main id="home-view">
@@ -17,13 +28,22 @@
   </main>
 
   <main id="show-view" hidden>
-    <button id="back-to-home">&larr; Shows</button>
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <button id="back-to-home" class="crumb">Shows</button>
+      <span class="crumb-sep" aria-hidden="true">›</span>
+      <span id="breadcrumb-current" class="crumb-current" aria-current="page"></span>
+    </nav>
     <div class="show-header">
       <img id="show-poster" class="show-poster" alt="" hidden />
       <div class="show-header-text">
-        <div class="show-header-top">
+        <div class="show-header-top title-bar title-bar--show">
           <h2 id="show-title"></h2>
-          <button id="reset-series-button">Reset series</button>
+          <button id="reset-series-button" class="btn btn--primary">
+            <svg class="icon" viewBox="0 -960 960 960" aria-hidden="true">
+              <path d="M320-120v-80H160q-33 0-56.5-23.5T80-280v-480q0-33 23.5-56.5T160-840h640q33 0 56.5 23.5T880-760v120h-80v-120H160v480h640v-200H512l74 74-56 56-170-170 170-170 56 56-74 74h288q33 0 56.5 23.5T880-480v200q0 33-23.5 56.5T800-200H640v80H320Zm200-400Z" />
+            </svg>
+            reset
+          </button>
         </div>
         <p id="show-overview" class="overview" hidden></p>
       </div>
@@ -32,8 +52,13 @@
   </main>
 
   <main id="player-view" hidden>
-    <button id="back-to-show">&larr; Episodes</button>
-    <h2 id="player-title"></h2>
+    <button id="back-to-show" class="btn btn--secondary btn--back">
+      <svg class="icon" viewBox="0 -960 960 960" aria-hidden="true">
+        <path d="m313-440 224 224-57 56-320-320 320-320 57 56-224 224h487v80H313Z" />
+      </svg>
+      Episodes
+    </button>
+    <h2 id="player-title" class="title-bar title-bar--episode"></h2>
     <video id="player" controls></video>
   </main>
 
