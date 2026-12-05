@@ -34,6 +34,12 @@
           lockFile = ./Cargo.lock;
         };
 
+        # nixpkgs' cargo setup hook forces libsqlite3-sys to use pkg-config
+        # (LIBSQLITE3_SYS_USE_PKG_CONFIG=1), ignoring rusqlite's "bundled"
+        # feature, so the system sqlite has to be provided.
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.sqlite ];
+
         postInstall = ''
           cp -r static $out/static
         '';
